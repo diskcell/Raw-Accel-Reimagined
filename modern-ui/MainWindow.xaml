@@ -358,14 +358,22 @@
 
             <Border x:Name="LutEditorCard" Style="{StaticResource Card}" Visibility="Collapsed">
               <StackPanel>
-                <TextBlock Text="Free Curve Editor (LUT)" FontSize="16" FontWeight="SemiBold" />
-                <TextBlock Text="Drag points in any direction. Values are saved only after Save &amp; Apply." TextWrapping="Wrap" Foreground="#718198" FontSize="11" Margin="0,3,0,9" />
-                <TextBlock Text="The final point controls where the curve ends." TextWrapping="Wrap" Foreground="#A77AF4" FontSize="11" Margin="0,0,0,7" />
+                <Grid Margin="0,0,0,3">
+                  <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                  <TextBlock Text="Free Curve Editor (LUT)" FontSize="16" FontWeight="SemiBold" />
+                  <StackPanel Grid.Column="1" Orientation="Horizontal">
+                    <Button x:Name="LutUndoButton" Content="↺ Undo" Style="{StaticResource ModernButton}" Padding="8,3" FontSize="11" Click="LutUndo_Click" ToolTip="Undo curve change (Ctrl+Z)"/>
+                    <Button x:Name="LutRedoButton" Content="↻ Redo" Style="{StaticResource ModernButton}" Padding="8,3" Margin="5,0,0,0" FontSize="11" Click="LutRedo_Click" ToolTip="Redo curve change (Ctrl+Y)"/>
+                  </StackPanel>
+                </Grid>
+                <TextBlock Text="Drag points on chart, right-click handles, or type point list below." TextWrapping="Wrap" Foreground="#718198" FontSize="11" Margin="0,3,0,6" />
+                <TextBlock Text="Format: x1,ratio1; x2,ratio2; x3,ratio3..." TextWrapping="Wrap" Foreground="#A77AF4" FontSize="11" Margin="0,0,0,7" />
                 <TextBlock x:Name="LutPointsSummary" Text="0 editable points" Foreground="#8FA0B8" FontSize="11" />
-                <TextBox x:Name="LutPointsBox" IsReadOnly="True" TextWrapping="Wrap" Height="58" VerticalScrollBarVisibility="Auto" Margin="0,5,0,9" FontSize="11" />
-                <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="8"/><ColumnDefinition/></Grid.ColumnDefinitions>
-                  <Button x:Name="AddLutPointButton" Height="36" Style="{StaticResource ModernButton}" Content="Add Point" Click="AddLutPoint_Click" />
-                  <Button x:Name="RemoveLutPointButton" Grid.Column="2" Height="36" Style="{StaticResource ModernButton}" Content="Remove Selected" Click="RemoveLutPoint_Click" IsEnabled="False" />
+                <TextBox x:Name="LutPointsBox" IsReadOnly="False" TextWrapping="Wrap" Height="65" VerticalScrollBarVisibility="Auto" Margin="0,5,0,9" FontSize="11" KeyDown="LutPointsBox_KeyDown" />
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="*"/><ColumnDefinition Width="6"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <Button x:Name="ApplyLutTextButton" Height="36" Style="{StaticResource AccentButton}" Content="Apply Text" Click="ApplyLutText_Click" ToolTip="Parse and apply text points to the chart" />
+                  <Button x:Name="AddLutPointButton" Grid.Column="2" Height="36" Style="{StaticResource ModernButton}" Content="Add Point" Click="AddLutPoint_Click" />
+                  <Button x:Name="RemoveLutPointButton" Grid.Column="4" Height="36" Style="{StaticResource ModernButton}" Content="Remove Selected" Click="RemoveLutPoint_Click" IsEnabled="False" />
                 </Grid>
               </StackPanel>
             </Border>
@@ -397,7 +405,8 @@
               <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Right">
                 <TextBlock Text="━" Foreground="#1594FB" FontSize="22"/><TextBlock Text=" Accelerated Sensitivity" Margin="6,0,25,0"/>
                 <TextBlock Text="□" Foreground="#FF3B4E"/><TextBlock Text=" Last Mouse Move" Margin="6,0,20,0"/>
-                <Button Content="⊕" Style="{StaticResource ModernButton}" Padding="9,5"/><Button Content="⊖" Style="{StaticResource ModernButton}" Padding="9,5" Margin="6,0,0,0"/>
+                <Button Content="⊕" Style="{StaticResource ModernButton}" Padding="9,5" Click="ChartZoomIn_Click" ToolTip="Zoom In (narrower speed range)"/>
+                <Button Content="⊖" Style="{StaticResource ModernButton}" Padding="9,5" Margin="6,0,0,0" Click="ChartZoomOut_Click" ToolTip="Zoom Out (wider speed range)"/>
               </StackPanel>
             </Grid>
             <Canvas x:Name="ChartCanvas" Grid.Row="1" Background="{DynamicResource ChartBrush}" SizeChanged="ChartCanvas_SizeChanged" PreviewMouseLeftButtonDown="ChartCanvas_PreviewMouseLeftButtonDown" MouseMove="ChartCanvas_MouseMove" MouseLeftButtonUp="ChartCanvas_MouseLeftButtonUp" LostMouseCapture="ChartCanvas_LostMouseCapture" ClipToBounds="True" />
@@ -420,7 +429,7 @@
         <StackPanel>
         <Border Style="{StaticResource Card}" Padding="28,24">
           <Grid>
-            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <TextBlock Grid.Row="0" Text="Device &amp; Input" FontSize="22" FontWeight="SemiBold" />
             <TextBlock Grid.Row="1" Text="Default settings used for connected mouse devices" Foreground="#8291A8" Margin="0,5,0,22" />
 
@@ -432,14 +441,18 @@
               <StackPanel><StackPanel Orientation="Horizontal"><TextBlock Text="Polling Rate (Hz)" FontSize="15"/><Button Style="{StaticResource InfoButton}" Tag="Polling Rate (Hz)"/></StackPanel><TextBlock Text="0 uses automatic detection; valid manual range 125–8000" Foreground="#718198" FontSize="12" Margin="0,2,0,0"/></StackPanel>
               <TextBox x:Name="DevicePollRateBox" Grid.Column="1" />
             </Grid>
-            <StackPanel Grid.Row="4" Margin="0,20,0,0">
+            <Grid Grid.Row="4" Margin="0,13,0,5"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="180"/></Grid.ColumnDefinitions>
+              <StackPanel><StackPanel Orientation="Horizontal"><TextBlock Text="Max Chart Speed (counts/ms)" FontSize="15"/><Button Style="{StaticResource InfoButton}" Tag="Max Chart Speed"/></StackPanel><TextBlock Text="Maximum input speed displayed on chart (10–1000, default 40)" Foreground="#718198" FontSize="12" Margin="0,2,0,0"/></StackPanel>
+              <TextBox x:Name="MaxChartSpeedBox" Grid.Column="1" LostFocus="MaxChartSpeedBox_LostFocus" KeyDown="MaxChartSpeedBox_KeyDown" />
+            </Grid>
+            <StackPanel Grid.Row="5" Margin="0,20,0,0">
               <StackPanel Orientation="Horizontal" Margin="0,0,0,13"><CheckBox x:Name="ConstantIntervalCheck" Content=" Use a constant interval based on polling rate" Foreground="#DCE6F4" FontSize="14"/><Button Style="{StaticResource InfoButton}" Tag="Use a constant interval based on polling rate"/></StackPanel>
               <StackPanel Orientation="Horizontal"><CheckBox x:Name="DisableDefaultDeviceCheck" Content=" Disable acceleration for default devices" Foreground="#DCE6F4" FontSize="14"/><Button Style="{StaticResource InfoButton}" Tag="Disable acceleration for default devices"/></StackPanel>
             </StackPanel>
-            <Border Grid.Row="5" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,24,0,18" VerticalAlignment="Top">
-              <TextBlock TextWrapping="Wrap" Foreground="#8FA0B8" Text="DPI normalization changes the speed unit used by the curve. Polling rate should remain 0 unless automatic timing causes stutter. These settings do not change the acceleration formulas." />
+            <Border Grid.Row="6" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8" Padding="14" Margin="0,24,0,18" VerticalAlignment="Top">
+              <TextBlock TextWrapping="Wrap" Foreground="#8FA0B8" Text="DPI normalization changes the speed unit used by the curve. Polling rate should remain 0 unless automatic timing causes stutter. Max Chart Speed controls the X-axis limit on the acceleration graph." />
             </Border>
-            <Grid Grid.Row="6"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
+            <Grid Grid.Row="7"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="12"/><ColumnDefinition/></Grid.ColumnDefinitions>
               <Button Grid.Column="0" Height="46" Style="{StaticResource AccentButton}" Content="Apply Device Settings" Click="ApplyDeviceSettings_Click" />
               <Button Grid.Column="2" Height="46" Style="{StaticResource ModernButton}" Content="Reset" Click="ResetDeviceSettings_Click" />
             </Grid>
