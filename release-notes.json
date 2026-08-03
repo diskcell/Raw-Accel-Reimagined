@@ -1,26 +1,16 @@
 {
-  "version": "1.8.3",
-  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.3",
+  "version": "1.8.4",
+  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.4",
   "notes": {
     "en": [
-      "Major memory optimization: local private-memory measurements dropped from about 182 MB to 99 MB by using a lighter rendering path.",
-      "When hidden in the system tray, the resident working set is now released and measured about 2-18 MB locally instead of about 111 MB.",
-      "Memory remained stable during repeated navigation and guide usage; no application memory leak was detected.",
-      "Added a complete bilingual Help Center inside the application.",
-      "Added Getting Started instructions, curve explanations, common questions, live application status and quick navigation.",
-      "The Complete Guide and FAQ now open in a themed in-app viewer instead of launching VS Code or another external Markdown editor.",
-      "Added complete built-in guide and FAQ content in English and Brazilian Portuguese.",
-      "Mouse acceleration formulas, driver communication and saved profile behavior were not changed by the memory optimizations."
+      "LUT Editor Improvements: Removed the 40 counts/ms limitation for input and display of LUT points.",
+      "Added automatic horizontal graph scaling for better visualization of complex curves.",
+      "Enabled precise point pasting in x,y;x,y format, preserving high-precision values."
     ],
     "pt-BR": [
-      "Grande otimização de memória: nas medições locais, a memória privada caiu de aproximadamente 182 MB para 99 MB usando uma renderização mais leve.",
-      "Quando escondido na bandeja, o conjunto de trabalho residente agora é liberado e mediu cerca de 2-18 MB localmente, em vez de aproximadamente 111 MB.",
-      "A memória permaneceu estável durante navegação e uso repetido do guia; nenhum vazamento de memória do aplicativo foi detectado.",
-      "Adicionada uma Central de Ajuda completa e bilíngue dentro do aplicativo.",
-      "Adicionados primeiros passos, explicações das curvas, dúvidas comuns, status do aplicativo e navegação rápida.",
-      "O Guia completo e o FAQ agora abrem em um visualizador tematizado dentro do aplicativo, sem iniciar o VS Code ou outro editor Markdown externo.",
-      "Adicionado conteúdo completo do guia e FAQ em inglês e português brasileiro.",
-      "As fórmulas de aceleração do mouse, a comunicação com o driver e o comportamento dos perfis salvos não foram alterados pelas otimizações de memória."
+      "Melhorias no Editor LUT: Removida a limitação de 40 counts/ms para entrada e exibição de pontos na LUT.",
+      "Adicionado ajuste automático da escala horizontal do gráfico para melhor visualização de curvas complexas.",
+      "Habilitada colagem precisa de pontos no formato x,y;x,y, preservando valores de alta precisão."
     ]
   }
 }

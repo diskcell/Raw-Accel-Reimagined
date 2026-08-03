@@ -1,3 +1,23 @@
+# Raw Accel Reimagined 1.8.4
+
+## English
+
+### LUT Editor Improvements
+
+- Removed the 40 counts/ms limitation for input and display of LUT points.
+- Added automatic horizontal graph scaling for better visualization of complex curves.
+- Enabled precise point pasting in `x,y;x,y` format, preserving high-precision values.
+
+## Português
+
+### Melhorias no Editor LUT
+
+- Removida a limitação de 40 counts/ms para entrada e exibição de pontos na LUT.
+- Adicionado ajuste automático da escala horizontal do gráfico para melhor visualização de curvas complexas.
+- Habilitada colagem precisa de pontos no formato `x,y;x,y`, preservando valores de alta precisão.
+
+---
+
 # Raw Accel Reimagined 1.8.3
 
 ## English
