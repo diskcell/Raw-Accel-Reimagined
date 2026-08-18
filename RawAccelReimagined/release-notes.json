@@ -1,26 +1,18 @@
 {
-  "version": "1.8.3",
-  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.3",
+  "version": "1.8.5",
+  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.5",
   "notes": {
     "en": [
-      "Major memory optimization: local private-memory measurements dropped from about 182 MB to 99 MB by using a lighter rendering path.",
-      "When hidden in the system tray, the resident working set is now released and measured about 2-18 MB locally instead of about 111 MB.",
-      "Memory remained stable during repeated navigation and guide usage; no application memory leak was detected.",
-      "Added a complete bilingual Help Center inside the application.",
-      "Added Getting Started instructions, curve explanations, common questions, live application status and quick navigation.",
-      "The Complete Guide and FAQ now open in a themed in-app viewer instead of launching VS Code or another external Markdown editor.",
-      "Added complete built-in guide and FAQ content in English and Brazilian Portuguese.",
-      "Mouse acceleration formulas, driver communication and saved profile behavior were not changed by the memory optimizations."
+      "LUT controls: added clear zoom buttons, a manual chart-view range and undo/redo for free-edit points. These controls change only the editor view, never the driver or curve data.",
+      "Added an interactive Smoothing & Stability preview that compares raw input with the stabilized response and displays the configured input-speed cap.",
+      "Renamed Axis Tuning to Directional Adjustments (Advanced) and added a visual preview for left/right, up/down and angle-snapping behavior.",
+      "All new controls and previews are available in English and Brazilian Portuguese."
     ],
     "pt-BR": [
-      "Grande otimização de memória: nas medições locais, a memória privada caiu de aproximadamente 182 MB para 99 MB usando uma renderização mais leve.",
-      "Quando escondido na bandeja, o conjunto de trabalho residente agora é liberado e mediu cerca de 2-18 MB localmente, em vez de aproximadamente 111 MB.",
-      "A memória permaneceu estável durante navegação e uso repetido do guia; nenhum vazamento de memória do aplicativo foi detectado.",
-      "Adicionada uma Central de Ajuda completa e bilíngue dentro do aplicativo.",
-      "Adicionados primeiros passos, explicações das curvas, dúvidas comuns, status do aplicativo e navegação rápida.",
-      "O Guia completo e o FAQ agora abrem em um visualizador tematizado dentro do aplicativo, sem iniciar o VS Code ou outro editor Markdown externo.",
-      "Adicionado conteúdo completo do guia e FAQ em inglês e português brasileiro.",
-      "As fórmulas de aceleração do mouse, a comunicação com o driver e o comportamento dos perfis salvos não foram alterados pelas otimizações de memória."
+      "Controles LUT: adicionados botões de zoom claros, faixa manual de visualização do gráfico e desfazer/refazer para pontos de edição livre. Esses controles alteram somente a visualização, nunca o driver ou os dados da curva.",
+      "Adicionada uma prévia interativa de Suavização e estabilidade que compara a entrada bruta com a resposta estabilizada e exibe o limite de velocidade de entrada configurado.",
+      "A seção Ajuste de eixos foi renomeada para Ajustes direcionais (avançado) e recebeu uma prévia visual para esquerda/direita, cima/baixo e ajuste angular.",
+      "Todos os novos controles e prévias estão disponíveis em inglês e português brasileiro."
     ]
   }
 }

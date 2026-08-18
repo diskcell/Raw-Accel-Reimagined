@@ -1,16 +1,18 @@
 {
-  "version": "1.8.4",
-  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.4",
+  "version": "1.8.5",
+  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.5",
   "notes": {
     "en": [
-      "LUT Editor Improvements: Removed the 40 counts/ms limitation for input and display of LUT points.",
-      "Added automatic horizontal graph scaling for better visualization of complex curves.",
-      "Enabled precise point pasting in x,y;x,y format, preserving high-precision values."
+      "LUT controls: added clear zoom buttons, a manual chart-view range and undo/redo for free-edit points. These controls change only the editor view, never the driver or curve data.",
+      "Added an interactive Smoothing & Stability preview that compares raw input with the stabilized response and displays the configured input-speed cap.",
+      "Renamed Axis Tuning to Directional Adjustments (Advanced) and added a visual preview for left/right, up/down and angle-snapping behavior.",
+      "All new controls and previews are available in English and Brazilian Portuguese."
     ],
     "pt-BR": [
-      "Melhorias no Editor LUT: Removida a limitação de 40 counts/ms para entrada e exibição de pontos na LUT.",
-      "Adicionado ajuste automático da escala horizontal do gráfico para melhor visualização de curvas complexas.",
-      "Habilitada colagem precisa de pontos no formato x,y;x,y, preservando valores de alta precisão."
+      "Controles LUT: adicionados botões de zoom claros, faixa manual de visualização do gráfico e desfazer/refazer para pontos de edição livre. Esses controles alteram somente a visualização, nunca o driver ou os dados da curva.",
+      "Adicionada uma prévia interativa de Suavização e estabilidade que compara a entrada bruta com a resposta estabilizada e exibe o limite de velocidade de entrada configurado.",
+      "A seção Ajuste de eixos foi renomeada para Ajustes direcionais (avançado) e recebeu uma prévia visual para esquerda/direita, cima/baixo e ajuste angular.",
+      "Todos os novos controles e prévias estão disponíveis em inglês e português brasileiro."
     ]
   }
 }

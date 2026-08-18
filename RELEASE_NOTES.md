@@ -1,3 +1,21 @@
+# Raw Accel Reimagined 1.8.5
+
+## English
+
+- Added clear LUT zoom controls, a manual chart-view range and undo/redo for free-edit points. These controls change only the editor view, never the driver or curve data.
+- Added an interactive **Smoothing & Stability** preview comparing raw input with the stabilized response and showing the configured input-speed cap.
+- Renamed **Axis Tuning** to **Directional Adjustments (Advanced)** and added a visual preview for left/right, up/down and angle-snapping behavior.
+- New controls and previews are available in English and Brazilian Portuguese.
+
+## Português
+
+- Adicionados controles claros de zoom para LUT, faixa manual de visualização do gráfico e desfazer/refazer para pontos de edição livre. Esses controles alteram somente a visualização, nunca o driver ou os dados da curva.
+- Adicionada uma prévia interativa de **Suavização e estabilidade**, comparando a entrada bruta com a resposta estabilizada e mostrando o limite de velocidade de entrada configurado.
+- **Ajuste de eixos** foi renomeado para **Ajustes direcionais (avançado)** e recebeu uma prévia visual para esquerda/direita, cima/baixo e ajuste angular.
+- Os novos controles e prévias estão disponíveis em inglês e português brasileiro.
+
+---
+
 # Raw Accel Reimagined 1.8.4
 
 ## English

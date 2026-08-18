@@ -46,6 +46,8 @@ namespace RawAccelModern
         private double chartPlotHeight;
         private double chartYMin;
         private double chartYMax;
+        private double chartXMax = 40.0;
+        private double manualLutChartInputMaximum;
         private double lastMarkerInputSpeed;
         private double lastMarkerRatio;
         private bool hasMouseMarker;
@@ -76,6 +78,13 @@ namespace RawAccelModern
         private int activeLutPointIndex = -1;
         private int selectedLutPointIndex = -1;
         private Point lutDragStartValue;
+        private const double DefaultChartInputMaximum = 40.0;
+        private const double MinimumLutChartInputMaximum = 80.0;
+        private const double MinimumLutPointGap = 0.001;
+        private const int MaximumLutPoints = 64;
+        private static readonly double[] LutChartZoomSteps = { 10, 20, 40, 80, 100, 150, 200, 300, 500, 1000 };
+        private readonly Stack<List<Point>> lutUndoHistory = new Stack<List<Point>>();
+        private readonly Stack<List<Point>> lutRedoHistory = new Stack<List<Point>>();
 
         private sealed class ThemePalette
         {
@@ -152,6 +161,16 @@ namespace RawAccelModern
             { "Sensitivity Smoothing (ms)", "Suavização da sensibilidade (ms)" },
             { "Output Smoothing (ms)", "Suavização de saída (ms)" },
             { "Input Speed Cap", "Limite da velocidade de entrada" },
+            { "Visual Preview", "Prévia visual" },
+            { "Illustrative preview — changing a value updates this view only.", "Prévia ilustrativa — alterar um valor atualiza somente esta visualização." },
+            { "Raw input", "Entrada bruta" },
+            { "Stabilized response", "Resposta estabilizada" },
+            { "Input cap", "Limite de entrada" },
+            { "Direction Preview", "Prévia direcional" },
+            { "Relative output by direction. This preview does not modify the driver.", "Saída relativa por direção. Esta prévia não altera o driver." },
+            { "Example: movement 8° above horizontal", "Exemplo: movimento 8° acima da horizontal" },
+            { "Corrected to horizontal", "Corrigido para horizontal" },
+            { "No correction at this angle", "Sem correção neste ângulo" },
             { "0 disables each option. Output smoothing can add input latency.", "0 desativa cada opção. A suavização de saída pode adicionar latência." },
             { "Apply Smoothing Settings", "Aplicar suavização" },
             { "Smoothing settings applied", "Configurações de suavização aplicadas" },
@@ -161,6 +180,8 @@ namespace RawAccelModern
             { "Input speed calculation parameters were not found.", "Os parâmetros de cálculo da velocidade de entrada não foram encontrados." },
             { "Vertical Response", "Resposta vertical" },
             { "Axis Tuning", "Ajuste de eixos" },
+            { "Directional Adjustments (Advanced)", "Ajustes direcionais (avançado)" },
+            { "Optional separate tuning for left, right, up and down", "Ajustes opcionais separados para esquerda, direita, cima e baixo" },
             { "Directional sensitivity and vertical response", "Sensibilidade direcional e resposta vertical" },
             { "Directional controls not shown on Charts", "Controles direcionais não exibidos em Gráficos" },
             { "Base Y/X Ratio", "Proporção base Y/X" },
@@ -309,6 +330,18 @@ namespace RawAccelModern
             { "Free Curve Editor (LUT)", "Editor de curva livre (LUT)" },
             { "Drag points in any direction. Values are saved only after Save & Apply.", "Arraste os pontos em qualquer direção. Os valores são salvos somente após Salvar e aplicar." },
             { "The final point controls where the curve ends.", "O ponto final controla onde a curva termina." },
+            { "The final point controls where the curve ends. Input speeds above 40 counts/ms are supported.", "O ponto final controla onde a curva termina. Velocidades de entrada acima de 40 counts/ms são compatíveis." },
+            { "Paste points as x,y;x,y. Input speeds above 40 counts/ms are supported.", "Cole os pontos como x,y;x,y. Velocidades de entrada acima de 40 counts/ms são compatíveis." },
+            { "Use Typed Points", "Usar pontos digitados" },
+            { "Values are stored as original x,y points; no ratio conversion is applied.", "Os valores são salvos como pontos x,y originais; nenhuma conversão de proporção é aplicada." },
+            { "Undo", "Desfazer" },
+            { "Redo", "Refazer" },
+            { "Zoom In", "Ampliar" },
+            { "Zoom Out", "Reduzir" },
+            { "Chart View Range (counts/ms)", "Faixa de visualização do gráfico (counts/ms)" },
+            { "0 uses the automatic LUT scale. This only changes the chart view; it does not change the driver or LUT points.", "0 usa a escala LUT automática. Isso altera somente a visualização; não muda o driver nem os pontos LUT." },
+            { "Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order.", "Pontos LUT inválidos. Use x,y;x,y com pelo menos dois pontos em velocidade de entrada crescente." },
+            { "Typed LUT points loaded — press Save & Apply", "Pontos LUT digitados carregados — clique em Salvar e aplicar" },
             { "Final Level", "Nível final" },
             { "The LUT points could not be persisted correctly.", "Os pontos LUT não puderam ser salvos corretamente." },
             { "editable points", "pontos editáveis" },
@@ -701,6 +734,8 @@ namespace RawAccelModern
             TranslateVisualTree(this);
             UpdateVersionLabels();
             UpdateLastMoveText();
+            if (ChartZoomInButton != null) ChartZoomInButton.ToolTip = T("Zoom In");
+            if (ChartZoomOutButton != null) ChartZoomOutButton.ToolTip = T("Zoom Out");
             if (trayOpenItem != null) trayOpenItem.Text = currentLanguage == "pt-BR" ? "Abrir" : "Open";
             if (trayExitItem != null) trayExitItem.Text = currentLanguage == "pt-BR" ? "Fechar (desativar aceleração)" : "Close (disable acceleration)";
             DrawChart();
@@ -710,6 +745,8 @@ namespace RawAccelModern
             UpdateThemeSelection();
             UpdateNavigationAppearance();
             UpdateProfileAssignmentNotice();
+            DrawSmoothingPreview();
+            DrawAxisPreview();
             UpdateHelpStatus();
         }
 
@@ -1390,7 +1427,7 @@ namespace RawAccelModern
             double magnitude = Math.Sqrt((double)originalX * originalX + (double)originalY * originalY);
             if (magnitude < 0.5) return false;
             inputSpeed = magnitude / elapsedMs;
-            if (inputSpeed <= 0 || inputSpeed > 160) return false;
+            if (inputSpeed <= 0 || inputSpeed > Math.Max(160, chartXMax * 2.0)) return false;
             ratio = outputSpeed / inputSpeed;
             double expected = CurveRatioAt(inputSpeed);
             return ratio > 0 && Math.Abs(ratio - expected) <= Math.Max(0.75, expected * 0.55);
@@ -1404,7 +1441,7 @@ namespace RawAccelModern
             double bestDifference = Double.MaxValue;
             for (int i = 0; i < displayedCurve.Count; i++)
             {
-                double candidateInput = 40.0 * i / (displayedCurve.Count - 1.0);
+                double candidateInput = chartXMax * i / (displayedCurve.Count - 1.0);
                 double candidateOutput = candidateInput * displayedCurve[i];
                 double difference = Math.Abs(candidateOutput - outputSpeed);
                 if (difference < bestDifference)
@@ -1419,7 +1456,7 @@ namespace RawAccelModern
         private double CurveRatioAt(double inputSpeed)
         {
             if (displayedCurve.Count == 0) return 1;
-            double position = Math.Max(0, Math.Min(40, inputSpeed)) / 40.0 * (displayedCurve.Count - 1);
+            double position = Math.Max(0, Math.Min(chartXMax, inputSpeed)) / chartXMax * (displayedCurve.Count - 1);
             int lower = (int)Math.Floor(position);
             int upper = Math.Min(displayedCurve.Count - 1, lower + 1);
             double fraction = position - lower;
@@ -1444,6 +1481,9 @@ namespace RawAccelModern
             if (theme != null && ThemePalettes.ContainsKey(theme.ToString())) currentTheme = theme.ToString();
             JToken autoUpdates = reimagined["AutoCheckUpdates"] ?? gui["AutoCheckUpdates"];
             if (autoUpdates != null && autoUpdates.Type == JTokenType.Boolean) autoCheckUpdates = autoUpdates.Value<bool>();
+            double savedChartRange;
+            if (TryReadJsonDouble(reimagined["LutChartViewRange"], out savedChartRange) && savedChartRange >= 0 && savedChartRange <= 1000)
+                manualLutChartInputMaximum = savedChartRange;
             ignoredDeviceIds.Clear();
             JArray ignored = (reimagined["IgnoredDeviceIds"] ?? gui["IgnoredDeviceIds"]) as JArray;
             if (ignored != null)
@@ -1761,6 +1801,8 @@ namespace RawAccelModern
         private void LoadLutWorkingPoints(JObject accel, string mode, string profileName)
         {
             lutWorkingPoints.Clear();
+            lutUndoHistory.Clear();
+            lutRedoHistory.Clear();
             selectedLutPointIndex = -1;
             activeLutPointIndex = -1;
             if (accel != null && String.Equals(mode, "lut", StringComparison.OrdinalIgnoreCase))
@@ -1781,6 +1823,7 @@ namespace RawAccelModern
                 InitializeIdentityLutPoints();
             NormalizeLutPoints();
             UpdateLutPointsDisplay();
+            UpdateLutHistoryButtons();
         }
 
         private static bool TryReadJsonDouble(JToken token, out double value)
@@ -1829,10 +1872,222 @@ namespace RawAccelModern
         {
             if (LutPointsBox == null || LutPointsSummary == null) return;
             LutPointsBox.Text = String.Join("; ", lutWorkingPoints.Select(point =>
-                point.X.ToString("0.##", CultureInfo.InvariantCulture) + "," + point.Y.ToString("0.##", CultureInfo.InvariantCulture)).ToArray());
+                point.X.ToString("0.######", CultureInfo.InvariantCulture) + "," + point.Y.ToString("0.######", CultureInfo.InvariantCulture)).ToArray());
+            LutPointsBox.ToolTip = T("Paste points as x,y;x,y. Input speeds above 40 counts/ms are supported.");
             LutPointsSummary.Text = lutWorkingPoints.Count.ToString(CultureInfo.InvariantCulture) + " " + T("editable points");
+            LutPointsSummary.Foreground = new SolidColorBrush(Color.FromRgb(143, 160, 184));
             if (RemoveLutPointButton != null)
                 RemoveLutPointButton.IsEnabled = selectedLutPointIndex > 0 && selectedLutPointIndex < lutWorkingPoints.Count - 1 && lutWorkingPoints.Count > 2;
+        }
+
+        private double GetChartInputMaximum()
+        {
+            if (!String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase)) return DefaultChartInputMaximum;
+            if (manualLutChartInputMaximum > 0) return manualLutChartInputMaximum;
+            double largestPoint = lutWorkingPoints.Count == 0 ? 0 : lutWorkingPoints.Max(point => point.X);
+            double desired = Math.Max(MinimumLutChartInputMaximum, largestPoint * 1.15);
+            return RoundUpChartInputMaximum(desired);
+        }
+
+        private static double RoundUpChartInputMaximum(double value)
+        {
+            if (Double.IsNaN(value) || Double.IsInfinity(value) || value <= 0) return MinimumLutChartInputMaximum;
+            double magnitude = Math.Pow(10, Math.Floor(Math.Log10(value)));
+            double[] increments = { 1, 2, 2.5, 5, 10 };
+            foreach (double increment in increments)
+            {
+                double candidate = increment * magnitude;
+                if (candidate >= value) return candidate;
+            }
+            return 10 * magnitude;
+        }
+
+        private void SetLutChartViewRange(double value, bool savePreference)
+        {
+            manualLutChartInputMaximum = value <= 0 ? 0 : Math.Max(10, Math.Min(1000, value));
+            if (LutChartViewRangeBox != null)
+                LutChartViewRangeBox.Text = FormatNumber(manualLutChartInputMaximum);
+            if (savePreference) SaveReimaginedPreferences();
+            if (IsLoaded && settings != null) DrawChart();
+        }
+
+        private void LutChartViewRangeBox_LostKeyboardFocus(object sender, KeyboardFocusChangedEventArgs e)
+        {
+            ApplyLutChartViewRange();
+        }
+
+        private void LutChartViewRangeBox_KeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key != Key.Enter) return;
+            ApplyLutChartViewRange();
+            e.Handled = true;
+        }
+
+        private void ApplyLutChartViewRange()
+        {
+            double value = ParseOrDefault(LutChartViewRangeBox == null ? null : LutChartViewRangeBox.Text, -1);
+            if (value < 0 || value > 1000)
+            {
+                if (LutChartViewRangeBox != null) LutChartViewRangeBox.Text = FormatNumber(manualLutChartInputMaximum);
+                return;
+            }
+            SetLutChartViewRange(value, true);
+        }
+
+        private void ChartZoomIn_Click(object sender, RoutedEventArgs e)
+        {
+            double current = chartXMax;
+            for (int i = LutChartZoomSteps.Length - 1; i >= 0; i--)
+            {
+                if (LutChartZoomSteps[i] < current - 0.01)
+                {
+                    SetLutChartViewRange(LutChartZoomSteps[i], true);
+                    return;
+                }
+            }
+        }
+
+        private void ChartZoomOut_Click(object sender, RoutedEventArgs e)
+        {
+            double current = chartXMax;
+            for (int i = 0; i < LutChartZoomSteps.Length; i++)
+            {
+                if (LutChartZoomSteps[i] > current + 0.01)
+                {
+                    SetLutChartViewRange(LutChartZoomSteps[i], true);
+                    return;
+                }
+            }
+        }
+
+        private List<Point> CopyLutPoints()
+        {
+            return lutWorkingPoints.Select(point => new Point(point.X, point.Y)).ToList();
+        }
+
+        private void PushLutUndoState()
+        {
+            lutUndoHistory.Push(CopyLutPoints());
+            lutRedoHistory.Clear();
+            UpdateLutHistoryButtons();
+        }
+
+        private void RestoreLutHistoryState(Stack<List<Point>> source, Stack<List<Point>> destination)
+        {
+            if (source.Count == 0) return;
+            destination.Push(CopyLutPoints());
+            List<Point> restored = source.Pop();
+            lutWorkingPoints.Clear();
+            lutWorkingPoints.AddRange(restored);
+            selectedLutPointIndex = -1;
+            activeLutPointIndex = -1;
+            UpdateLutPointsDisplay();
+            MarkCurvePendingAndRedraw();
+            UpdateLutHistoryButtons();
+        }
+
+        private void LutUndo_Click(object sender, RoutedEventArgs e)
+        {
+            RestoreLutHistoryState(lutUndoHistory, lutRedoHistory);
+        }
+
+        private void LutRedo_Click(object sender, RoutedEventArgs e)
+        {
+            RestoreLutHistoryState(lutRedoHistory, lutUndoHistory);
+        }
+
+        private void MainWindow_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (!String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase) ||
+                (LutPointsBox != null && LutPointsBox.IsKeyboardFocusWithin) ||
+                (Keyboard.Modifiers & ModifierKeys.Control) != ModifierKeys.Control) return;
+
+            if (e.Key == Key.Z)
+            {
+                if ((Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+                    RestoreLutHistoryState(lutRedoHistory, lutUndoHistory);
+                else
+                    RestoreLutHistoryState(lutUndoHistory, lutRedoHistory);
+                e.Handled = true;
+            }
+            else if (e.Key == Key.Y)
+            {
+                RestoreLutHistoryState(lutRedoHistory, lutUndoHistory);
+                e.Handled = true;
+            }
+        }
+
+        private void UpdateLutHistoryButtons()
+        {
+            if (LutUndoButton != null) LutUndoButton.IsEnabled = lutUndoHistory.Count > 0;
+            if (LutRedoButton != null) LutRedoButton.IsEnabled = lutRedoHistory.Count > 0;
+        }
+
+        private bool TryReadLutPointsFromEditor(out List<Point> points, out string error)
+        {
+            points = new List<Point>();
+            error = null;
+            string text = LutPointsBox == null ? String.Empty : LutPointsBox.Text;
+            string[] entries = (text ?? String.Empty).Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (entries.Length < 2 || entries.Length > MaximumLutPoints)
+            {
+                error = T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order.");
+                return false;
+            }
+
+            double previousX = Double.NegativeInfinity;
+            foreach (string entry in entries)
+            {
+                string[] coordinates = entry.Trim().Split(',');
+                double x;
+                double y;
+                if (coordinates.Length != 2 ||
+                    !Double.TryParse(coordinates[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
+                    !Double.TryParse(coordinates[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
+                    Double.IsNaN(x) || Double.IsInfinity(x) || Double.IsNaN(y) || Double.IsInfinity(y) ||
+                    x < 0 || y < 0 || x - previousX < MinimumLutPointGap)
+                {
+                    error = T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order.");
+                    return false;
+                }
+                points.Add(new Point(x, y));
+                previousX = x;
+            }
+            return true;
+        }
+
+        private bool TryUseTypedLutPoints(bool recordHistory)
+        {
+            List<Point> points;
+            string error;
+            if (!TryReadLutPointsFromEditor(out points, out error))
+            {
+                if (LutPointsSummary != null)
+                {
+                    LutPointsSummary.Text = error;
+                    LutPointsSummary.Foreground = new SolidColorBrush(Color.FromRgb(255, 98, 128));
+                }
+                return false;
+            }
+
+            if (recordHistory) PushLutUndoState();
+            lutWorkingPoints.Clear();
+            lutWorkingPoints.AddRange(points);
+            selectedLutPointIndex = -1;
+            activeLutPointIndex = -1;
+            UpdateLutPointsDisplay();
+            if (LutPointsSummary != null)
+            {
+                LutPointsSummary.Text = T("Typed LUT points loaded — press Save & Apply");
+                LutPointsSummary.Foreground = new SolidColorBrush(Color.FromRgb(255, 188, 82));
+            }
+            MarkCurvePendingAndRedraw();
+            return true;
+        }
+
+        private void UseTypedLutPoints_Click(object sender, RoutedEventArgs e)
+        {
+            TryUseTypedLutPoints(true);
         }
 
         private double ReadNumber(TextBox box, string label)
@@ -1995,6 +2250,7 @@ namespace RawAccelModern
             preferences["Language"] = currentLanguage;
             preferences["Theme"] = currentTheme;
             preferences["AutoCheckUpdates"] = autoCheckUpdates;
+            preferences["LutChartViewRange"] = manualLutChartInputMaximum;
             preferences["IgnoredDeviceIds"] = new JArray(ignoredDeviceIds.OrderBy(id => id, StringComparer.OrdinalIgnoreCase));
             File.WriteAllText(path, preferences.ToString(Formatting.None));
         }
@@ -2373,6 +2629,7 @@ namespace RawAccelModern
                 ConstantIntervalCheck.IsChecked = device["Use constant time interval based on polling rate"] != null && device["Use constant time interval based on polling rate"].Value<bool>();
                 DisableDefaultDeviceCheck.IsChecked = device["disable"] != null && device["disable"].Value<bool>();
             }
+            if (LutChartViewRangeBox != null) LutChartViewRangeBox.Text = FormatNumber(manualLutChartInputMaximum);
 
             JArray profiles = settings["profiles"] as JArray;
             int index = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
@@ -2387,6 +2644,8 @@ namespace RawAccelModern
             SensitivitySmoothingBox.Text = FormatNumber(GetDouble(speedCalculation, "Time in ms after which scale is weighted at half its original value.", 0));
             OutputSmoothingBox.Text = FormatNumber(GetDouble(speedCalculation, "Time in ms after which an output is weighted at half its original value.", 0));
             InputSpeedCapBox.Text = FormatNumber(GetDouble(profile, "Input Speed Cap", 0));
+            DrawSmoothingPreview();
+            DrawAxisPreview();
         }
 
         private int ReadWholeNumber(TextBox box, string label)
@@ -2976,7 +3235,7 @@ namespace RawAccelModern
             {
                 if (backupPath != null && File.Exists(backupPath)) File.Copy(backupPath, settingsPath, true);
                 SetAdvancedDriverStatus("Axis settings were not applied", false);
-                MessageBox.Show(ex.Message, T("Axis Tuning"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(ex.Message, T("Directional Adjustments (Advanced)"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -3104,6 +3363,8 @@ namespace RawAccelModern
             try
             {
                 bool applyingLut = String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase);
+                if (applyingLut && !TryUseTypedLutPoints(false))
+                    throw new InvalidDataException(T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order."));
                 List<Point> appliedLutPoints = applyingLut
                     ? lutWorkingPoints.Select(point => new Point(point.X, point.Y)).ToList()
                     : null;
@@ -3242,14 +3503,191 @@ namespace RawAccelModern
             DrawChart();
         }
 
+        private void AdvancedPreview_ValueChanged(object sender, TextChangedEventArgs e)
+        {
+            if (!IsLoaded || loading) return;
+            DrawSmoothingPreview();
+            DrawAxisPreview();
+        }
+
+        private void SmoothingPreviewCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            DrawSmoothingPreview();
+        }
+
+        private void AxisPreviewCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            DrawAxisPreview();
+        }
+
+        private static double PreviewNumber(string text, double defaultValue)
+        {
+            double value;
+            return Double.TryParse((text ?? String.Empty).Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
+                ? value : defaultValue;
+        }
+
+        private static double PreviewClamp(double value, double minimum, double maximum)
+        {
+            return Math.Max(minimum, Math.Min(maximum, value));
+        }
+
+        private static List<double> SmoothPreviewValues(IList<double> source, double halfLife, double cap)
+        {
+            List<double> result = new List<double>();
+            if (source == null || source.Count == 0) return result;
+            double previous = cap > 0 ? Math.Min(source[0], cap) : source[0];
+            double blend = halfLife <= 0 ? 1.0 : 1.0 - Math.Exp(-2.0 / Math.Max(0.1, halfLife));
+            foreach (double sample in source)
+            {
+                double target = cap > 0 ? Math.Min(sample, cap) : sample;
+                previous += (target - previous) * blend;
+                result.Add(previous);
+            }
+            return result;
+        }
+
+        private void DrawSmoothingPreview()
+        {
+            if (SmoothingPreviewCanvas == null || SmoothingPreviewCanvas.ActualWidth < 160 || SmoothingPreviewCanvas.ActualHeight < 80) return;
+            SmoothingPreviewCanvas.Children.Clear();
+
+            double inputHalfLife = PreviewClamp(PreviewNumber(InputSmoothingBox == null ? null : InputSmoothingBox.Text, 0), 0, 100);
+            double scaleHalfLife = PreviewClamp(PreviewNumber(SensitivitySmoothingBox == null ? null : SensitivitySmoothingBox.Text, 0), 0, 100);
+            double outputHalfLife = PreviewClamp(PreviewNumber(OutputSmoothingBox == null ? null : OutputSmoothingBox.Text, 0), 0, 100);
+            double cap = PreviewClamp(PreviewNumber(InputSpeedCapBox == null ? null : InputSpeedCapBox.Text, 0), 0, 1000);
+            List<double> raw = new List<double> { 3, 5, 10, 34, 46, 13, 7, 39, 19, 28, 44, 12 };
+            List<double> stabilized = SmoothPreviewValues(raw, inputHalfLife, cap);
+            stabilized = SmoothPreviewValues(stabilized, scaleHalfLife, 0);
+            stabilized = SmoothPreviewValues(stabilized, outputHalfLife, 0);
+
+            double width = SmoothingPreviewCanvas.ActualWidth;
+            double height = SmoothingPreviewCanvas.ActualHeight;
+            double left = 8, top = 18, right = 8, bottom = 16;
+            double plotWidth = Math.Max(1, width - left - right);
+            double plotHeight = Math.Max(1, height - top - bottom);
+            double maximum = Math.Max(50, raw.Max() * 1.12);
+            if (cap > 0 && cap < 80) maximum = Math.Max(maximum, cap * 1.14);
+
+            for (int i = 0; i <= 4; i++)
+            {
+                double y = top + plotHeight * i / 4.0;
+                AddPreviewLine(SmoothingPreviewCanvas, left, y, left + plotWidth, y, Color.FromRgb(38, 56, 82), 1, true);
+            }
+            if (cap > 0 && cap < maximum)
+            {
+                double capY = top + plotHeight - cap / maximum * plotHeight;
+                AddPreviewLine(SmoothingPreviewCanvas, left, capY, left + plotWidth, capY, Color.FromRgb(255, 188, 82), 1.2, true);
+                AddPreviewText(SmoothingPreviewCanvas, T("Input cap") + " " + FormatNumber(cap), left + 5, Math.Max(1, capY - 16), Color.FromRgb(255, 188, 82), 10);
+            }
+            AddPreviewSeries(SmoothingPreviewCanvas, raw, left, top, plotWidth, plotHeight, maximum, Color.FromRgb(133, 155, 187), 1.6);
+            AddPreviewSeries(SmoothingPreviewCanvas, stabilized, left, top, plotWidth, plotHeight, maximum, Color.FromRgb(33, 185, 255), 2.5);
+            AddPreviewText(SmoothingPreviewCanvas, "━ " + T("Raw input"), left, 0, Color.FromRgb(133, 155, 187), 10);
+            AddPreviewText(SmoothingPreviewCanvas, "━ " + T("Stabilized response"), left + 108, 0, Color.FromRgb(33, 185, 255), 10);
+        }
+
+        private void DrawAxisPreview()
+        {
+            if (AxisPreviewCanvas == null || AxisPreviewCanvas.ActualWidth < 180 || AxisPreviewCanvas.ActualHeight < 80) return;
+            AxisPreviewCanvas.Children.Clear();
+
+            double leftRatio = PreviewClamp(PreviewNumber(AxisLeftRightBox == null ? null : AxisLeftRightBox.Text, 1), 0.1, 10);
+            double upRatio = PreviewClamp(PreviewNumber(AxisUpDownBox == null ? null : AxisUpDownBox.Text, 1), 0.1, 10);
+            double snapping = PreviewClamp(PreviewNumber(AxisSnapBox == null ? null : AxisSnapBox.Text, 0), 0, 45);
+            double width = AxisPreviewCanvas.ActualWidth;
+            double height = AxisPreviewCanvas.ActualHeight;
+            Point center = new Point(width * 0.27, height * 0.59);
+            double baseLength = Math.Min(48, Math.Max(28, height * 0.27));
+            double rightLength = AxisArrowLength(1, baseLength);
+            double leftLength = AxisArrowLength(leftRatio, baseLength);
+            double upLength = AxisArrowLength(upRatio, baseLength);
+            double downLength = AxisArrowLength(1, baseLength);
+            Color axisColor = Color.FromRgb(33, 185, 255);
+            AddPreviewLine(AxisPreviewCanvas, center.X - leftLength, center.Y, center.X + rightLength, center.Y, Color.FromRgb(58, 83, 117), 1, false);
+            AddPreviewLine(AxisPreviewCanvas, center.X, center.Y - upLength, center.X, center.Y + downLength, Color.FromRgb(58, 83, 117), 1, false);
+            AddPreviewArrow(AxisPreviewCanvas, center, new Point(center.X - leftLength, center.Y), axisColor);
+            AddPreviewArrow(AxisPreviewCanvas, center, new Point(center.X + rightLength, center.Y), axisColor);
+            AddPreviewArrow(AxisPreviewCanvas, center, new Point(center.X, center.Y - upLength), axisColor);
+            AddPreviewArrow(AxisPreviewCanvas, center, new Point(center.X, center.Y + downLength), axisColor);
+            AddPreviewText(AxisPreviewCanvas, "← " + FormatNumber(leftRatio) + "×", center.X - leftLength - 47, center.Y - 8, axisColor, 11);
+            AddPreviewText(AxisPreviewCanvas, "1.00× →", center.X + rightLength + 6, center.Y - 8, axisColor, 11);
+            AddPreviewText(AxisPreviewCanvas, "↑ " + FormatNumber(upRatio) + "×", center.X - 18, center.Y - upLength - 19, axisColor, 11);
+            AddPreviewText(AxisPreviewCanvas, "1.00× ↓", center.X - 18, center.Y + downLength + 4, axisColor, 11);
+
+            Point exampleCenter = new Point(width * 0.74, height * 0.59);
+            double exampleLength = Math.Min(58, Math.Max(38, height * 0.34));
+            double angleRadians = 8 * Math.PI / 180.0;
+            Point rawEnd = new Point(exampleCenter.X + exampleLength * Math.Cos(angleRadians), exampleCenter.Y - exampleLength * Math.Sin(angleRadians));
+            AddPreviewText(AxisPreviewCanvas, T("Example: movement 8° above horizontal"), exampleCenter.X - 72, 0, Color.FromRgb(143, 160, 184), 10);
+            AddPreviewLine(AxisPreviewCanvas, exampleCenter.X - 8, exampleCenter.Y, exampleCenter.X + exampleLength + 10, exampleCenter.Y, Color.FromRgb(58, 83, 117), 1, true);
+            AddPreviewArrow(AxisPreviewCanvas, exampleCenter, rawEnd, Color.FromRgb(255, 188, 82));
+            bool corrected = snapping >= 8;
+            if (corrected)
+            {
+                AddPreviewArrow(AxisPreviewCanvas, exampleCenter, new Point(exampleCenter.X + exampleLength, exampleCenter.Y), Color.FromRgb(33, 185, 255));
+                AddPreviewText(AxisPreviewCanvas, T("Corrected to horizontal"), exampleCenter.X - 42, exampleCenter.Y + 25, Color.FromRgb(33, 185, 255), 10);
+            }
+            else
+            {
+                AddPreviewText(AxisPreviewCanvas, T("No correction at this angle"), exampleCenter.X - 46, exampleCenter.Y + 25, Color.FromRgb(255, 188, 82), 10);
+            }
+        }
+
+        private static double AxisArrowLength(double ratio, double baseLength)
+        {
+            return baseLength + Math.Log10(Math.Max(0.1, ratio)) * baseLength * 0.48;
+        }
+
+        private static void AddPreviewLine(Canvas canvas, double x1, double y1, double x2, double y2, Color color, double thickness, bool dashed)
+        {
+            Line line = new Line { X1 = x1, Y1 = y1, X2 = x2, Y2 = y2, Stroke = new SolidColorBrush(color), StrokeThickness = thickness, IsHitTestVisible = false };
+            if (dashed) line.StrokeDashArray = new DoubleCollection(new double[] { 2, 4 });
+            canvas.Children.Add(line);
+        }
+
+        private static void AddPreviewSeries(Canvas canvas, IList<double> values, double left, double top, double width, double height, double maximum, Color color, double thickness)
+        {
+            if (values == null || values.Count < 2) return;
+            Polyline line = new Polyline { Stroke = new SolidColorBrush(color), StrokeThickness = thickness, IsHitTestVisible = false };
+            for (int i = 0; i < values.Count; i++)
+            {
+                double x = left + width * i / (values.Count - 1.0);
+                double y = top + height - PreviewClamp(values[i] / maximum, 0, 1) * height;
+                line.Points.Add(new Point(x, y));
+            }
+            canvas.Children.Add(line);
+        }
+
+        private static void AddPreviewArrow(Canvas canvas, Point start, Point end, Color color)
+        {
+            AddPreviewLine(canvas, start.X, start.Y, end.X, end.Y, color, 2, false);
+            Vector direction = start - end;
+            if (direction.LengthSquared < 0.1) return;
+            direction.Normalize();
+            Vector side = new Vector(-direction.Y, direction.X);
+            Point wingOne = end + direction * 8 + side * 4;
+            Point wingTwo = end + direction * 8 - side * 4;
+            AddPreviewLine(canvas, end.X, end.Y, wingOne.X, wingOne.Y, color, 2, false);
+            AddPreviewLine(canvas, end.X, end.Y, wingTwo.X, wingTwo.Y, color, 2, false);
+        }
+
+        private static void AddPreviewText(Canvas canvas, string text, double left, double top, Color color, double fontSize)
+        {
+            TextBlock label = new TextBlock { Text = text, Foreground = new SolidColorBrush(color), FontSize = fontSize, IsHitTestVisible = false };
+            Canvas.SetLeft(label, left);
+            Canvas.SetTop(label, top);
+            canvas.Children.Add(label);
+        }
+
         private void ConvertToFreeEdit_Click(object sender, RoutedEventArgs e)
         {
             if (settings == null) return;
             if (MessageBox.Show(this, T("The current curve will be converted to LUT points. Its shape will be preserved approximately, but the original mathematical mode will be replaced. Continue?"),
                 T("Free Edit Conversion"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-            List<double> sampled = CalculateCurve();
+            List<double> sampled = CalculateCurve(DefaultChartInputMaximum);
             if (sampled == null || sampled.Count < 2) return;
             double sensitivity = Math.Max(0.0001, ParseOrDefault(SensBox.Text, 1));
+            PushLutUndoState();
             lutWorkingPoints.Clear();
             for (int i = 0; i <= 8; i++)
             {
@@ -3267,12 +3705,12 @@ namespace RawAccelModern
         private void AddLutPoint_Click(object sender, RoutedEventArgs e)
         {
             if (lutWorkingPoints.Count < 2) InitializeIdentityLutPoints();
-            if (lutWorkingPoints.Count >= 64) return;
+            if (lutWorkingPoints.Count >= MaximumLutPoints) return;
             int gapIndex = 0;
             double largestGap = Double.MinValue;
             for (int i = 0; i < lutWorkingPoints.Count - 1; i++)
             {
-                double gap = Math.Min(40, lutWorkingPoints[i + 1].X) - Math.Max(0, lutWorkingPoints[i].X);
+                double gap = lutWorkingPoints[i + 1].X - lutWorkingPoints[i].X;
                 if (gap > largestGap)
                 {
                     largestGap = gap;
@@ -3282,6 +3720,7 @@ namespace RawAccelModern
             if (largestGap < 0.5) return;
             Point first = lutWorkingPoints[gapIndex];
             Point second = lutWorkingPoints[gapIndex + 1];
+            PushLutUndoState();
             lutWorkingPoints.Insert(gapIndex + 1, new Point((first.X + second.X) / 2.0, (first.Y + second.Y) / 2.0));
             selectedLutPointIndex = gapIndex + 1;
             UpdateLutPointsDisplay();
@@ -3291,6 +3730,7 @@ namespace RawAccelModern
         private void RemoveLutPoint_Click(object sender, RoutedEventArgs e)
         {
             if (selectedLutPointIndex <= 0 || selectedLutPointIndex >= lutWorkingPoints.Count - 1 || lutWorkingPoints.Count <= 2) return;
+            PushLutUndoState();
             lutWorkingPoints.RemoveAt(selectedLutPointIndex);
             selectedLutPointIndex = -1;
             UpdateLutPointsDisplay();
@@ -3299,6 +3739,7 @@ namespace RawAccelModern
 
         private void MarkCurvePendingAndRedraw()
         {
+            UpdateLutHistoryButtons();
             DriverStatus.Text = T("Pending — press Save & Apply");
             DriverStatus.Foreground = new SolidColorBrush(Color.FromRgb(255, 188, 82));
             DrawChart();
@@ -3314,6 +3755,7 @@ namespace RawAccelModern
                 int pointIndex;
                 if (!String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase) ||
                     !Int32.TryParse(handleName.Substring(4), out pointIndex) || pointIndex <= 0 || pointIndex >= lutWorkingPoints.Count) return;
+                PushLutUndoState();
                 activeCurveHandle = "lut";
                 activeLutPointIndex = pointIndex;
                 selectedLutPointIndex = pointIndex;
@@ -3358,9 +3800,9 @@ namespace RawAccelModern
             for (int i = 1; i < lutWorkingPoints.Count; i++)
             {
                 Point point = lutWorkingPoints[i];
-                if (point.X <= 0 || point.X > 40) continue;
+                if (point.X <= 0 || point.X > chartXMax) continue;
                 double ratio = point.Y / point.X * sensitivity;
-                double x = chartPlotLeft + point.X / 40.0 * chartPlotWidth;
+                double x = chartPlotLeft + point.X / chartXMax * chartPlotWidth;
                 double y = chartPlotTop + chartPlotHeight - (ratio - chartYMin) / (chartYMax - chartYMin) * chartPlotHeight;
                 double distance = (position.X - x) * (position.X - x) + (position.Y - y) * (position.Y - y);
                 if (distance <= nearestDistance)
@@ -3370,6 +3812,7 @@ namespace RawAccelModern
                 }
             }
             if (nearest < 0) return;
+            PushLutUndoState();
             activeCurveHandle = "lut";
             activeLutPointIndex = nearest;
             selectedLutPointIndex = nearest;
@@ -3387,10 +3830,10 @@ namespace RawAccelModern
             Point position = e.GetPosition(ChartCanvas);
             if (activeCurveHandle == "lut" && activeLutPointIndex > 0 && activeLutPointIndex < lutWorkingPoints.Count)
             {
-                double minimumX = lutWorkingPoints[activeLutPointIndex - 1].X + 0.25;
+                double minimumX = lutWorkingPoints[activeLutPointIndex - 1].X + MinimumLutPointGap;
                 double maximumX = activeLutPointIndex + 1 < lutWorkingPoints.Count
-                    ? lutWorkingPoints[activeLutPointIndex + 1].X - 0.25 : 40.0;
-                double input = Math.Max(minimumX, Math.Min(maximumX, (position.X - chartPlotLeft) / chartPlotWidth * 40.0));
+                    ? lutWorkingPoints[activeLutPointIndex + 1].X - MinimumLutPointGap : chartXMax;
+                double input = Math.Max(minimumX, Math.Min(maximumX, (position.X - chartPlotLeft) / chartPlotWidth * chartXMax));
                 double sensitivity = Math.Max(0.0001, ParseOrDefault(SensBox.Text, 1));
                 double startingRatio = lutDragStartValue.X <= 0 ? sensitivity : lutDragStartValue.Y / lutDragStartValue.X * sensitivity;
                 double verticalTravel = position.Y - curveDragStart.Y;
@@ -3479,7 +3922,8 @@ namespace RawAccelModern
         {
             if (!IsLoaded || ChartCanvas.ActualWidth < 200 || ChartCanvas.ActualHeight < 150 || settings == null) return;
             ChartCanvas.Children.Clear();
-            List<double> values = CalculateCurve();
+            chartXMax = GetChartInputMaximum();
+            List<double> values = CalculateCurve(chartXMax);
             if (values.Count == 0) return;
             displayedCurve = values;
             mouseMarker = null;
@@ -3506,7 +3950,7 @@ namespace RawAccelModern
             {
                 double x = left + plotWidth * i / 8.0;
                 AddLine(x, top, x, top + plotHeight, i % 2 == 0 ? "#253752" : "#1B2B42", i % 2 == 0 ? 1 : 0.7, i % 2 == 0 ? null : new DoubleCollection(new double[] { 2, 4 }));
-                if (i % 2 == 0) AddLabel((i * 5).ToString(), x - 10, top + plotHeight + 9, 42, TextAlignment.Center, "#A8B4C7");
+                if (i % 2 == 0) AddLabel((chartXMax * i / 8.0).ToString("0.##", CultureInfo.InvariantCulture), x - 20, top + plotHeight + 9, 42, TextAlignment.Center, "#A8B4C7");
             }
             for (int i = 0; i <= 5; i++)
             {
@@ -3551,7 +3995,7 @@ namespace RawAccelModern
             Canvas.SetTop(vertical, top + plotHeight / 2 + 80);
             ChartCanvas.Children.Add(vertical);
 
-            int atTen = Math.Min(values.Count - 1, (int)Math.Round((values.Count - 1) * 10.0 / 40.0));
+            int atTen = Math.Min(values.Count - 1, (int)Math.Round((values.Count - 1) * Math.Min(10.0, chartXMax) / chartXMax));
             StatOutput.Text = values[atTen].ToString("0.00", CultureInfo.InvariantCulture);
             StatX.Text = (10 * values[atTen]).ToString("0.0", CultureInfo.InvariantCulture);
             StatY.Text = (10 * values[atTen] * ParseOrDefault(RatioBox.Text, 1)).ToString("0.0", CultureInfo.InvariantCulture);
@@ -3644,9 +4088,9 @@ namespace RawAccelModern
             for (int i = 1; i < lutWorkingPoints.Count; i++)
             {
                 Point point = lutWorkingPoints[i];
-                if (point.X <= 0 || point.X > 40) continue;
+                if (point.X <= 0 || point.X > chartXMax) continue;
                 double ratio = point.Y / point.X * sensitivity;
-                double x = chartPlotLeft + point.X / 40.0 * chartPlotWidth;
+                double x = chartPlotLeft + point.X / chartXMax * chartPlotWidth;
                 double y = chartPlotTop + chartPlotHeight - (ratio - chartYMin) / (chartYMax - chartYMin) * chartPlotHeight;
                 y = Math.Max(chartPlotTop, Math.Min(chartPlotTop + chartPlotHeight, y));
                 bool selected = i == selectedLutPointIndex;
@@ -3690,7 +4134,7 @@ namespace RawAccelModern
 
         private double CurveValueAtInput(List<double> values, double input)
         {
-            double position = Math.Max(0, Math.Min(40, input)) / 40.0 * (values.Count - 1);
+            double position = Math.Max(0, Math.Min(chartXMax, input)) / chartXMax * (values.Count - 1);
             int lower = (int)Math.Floor(position);
             int upper = Math.Min(values.Count - 1, lower + 1);
             double fraction = position - lower;
@@ -3738,9 +4182,9 @@ namespace RawAccelModern
         private void PositionMouseMarker()
         {
             if (!hasMouseMarker || displayedCurve.Count < 2 || chartPlotWidth <= 0 || chartYMax <= chartYMin) return;
-            double shownInput = Math.Max(0, Math.Min(40, lastMarkerInputSpeed));
+            double shownInput = Math.Max(0, Math.Min(chartXMax, lastMarkerInputSpeed));
             double shownRatio = CurveRatioAt(shownInput);
-            double x = chartPlotLeft + shownInput / 40.0 * chartPlotWidth;
+            double x = chartPlotLeft + shownInput / chartXMax * chartPlotWidth;
             double y = chartPlotTop + chartPlotHeight - (shownRatio - chartYMin) / (chartYMax - chartYMin) * chartPlotHeight;
             y = Math.Max(chartPlotTop, Math.Min(chartPlotTop + chartPlotHeight, y));
 
@@ -3797,7 +4241,7 @@ namespace RawAccelModern
             Canvas.SetTop(mouseMarkerLabel, Math.Max(chartPlotTop, y - 38));
         }
 
-        private List<double> CalculateCurve()
+        private List<double> CalculateCurve(double maximumInputSpeed)
         {
             List<double> values = new List<double>();
             try
@@ -3811,7 +4255,7 @@ namespace RawAccelModern
                 {
                     for (int i = 0; i <= 100; i++)
                     {
-                        double speed = Math.Max(0.01, 40.0 * i / 100.0);
+                        double speed = Math.Max(0.01, maximumInputSpeed * i / 100.0);
                         using (ManagedAccel sample = baseAccel.CreateStatelessCopy())
                         {
                             Tuple<double, double> output = sample.Accelerate(1000, 0, 1.0, 1000.0 / speed);
@@ -3828,7 +4272,7 @@ namespace RawAccelModern
                 double limit = Math.Max(0, ParseOrDefault(LimitBox.Text, 1));
                 for (int i = 0; i <= 100; i++)
                 {
-                    double speed = 40.0 * i / 100.0;
+                    double speed = maximumInputSpeed * i / 100.0;
                     double rise = speed <= offset ? 0 : (1.0 - Math.Exp(-(speed - offset) * decay / 22.0));
                     values.Add(sens * (1.0 + rise * limit / 2.0));
                 }
@@ -3956,6 +4400,7 @@ namespace RawAccelModern
                     "O eixo horizontal representa a velocidade física de entrada em counts/ms. O eixo vertical representa a proporção entre saída e entrada. Um valor 2,00 significa aproximadamente o dobro da saída naquela velocidade.",
                     "O marcador ao vivo mostra a região da curva alcançada pelo movimento atual. Valores muito altos fora da velocidade que você realmente atinge não serão percebidos.",
                     "No modo LUT, arraste os pontos, adicione novos pontos ou remova o ponto selecionado. O último ponto determina onde a curva termina.",
+                    "A escala horizontal do editor se expande automaticamente para mostrar todos os pontos LUT, inclusive acima de 40 counts/ms. Para copiar uma curva exata, cole os pontos no campo no formato x,y;x,y e clique em Usar pontos digitados. Exemplo: 10.0,0.5;26.0,0.5;26.01,0.75;60.0,1.0;72.0,1.01.",
                     "",
                     "6. AJUSTES AVANÇADOS",
                     "Dispositivo e entrada: configure DPI e polling rate somente quando necessário. O valor 0 mantém a detecção automática onde ela estiver disponível.",
@@ -4009,6 +4454,7 @@ namespace RawAccelModern
                 "The horizontal axis represents physical input speed in counts/ms. The vertical axis is the output-to-input ratio. A value of 2.00 means approximately twice the output at that speed.",
                 "The live marker shows the part of the curve reached by current movement. Very high values outside the speed you actually reach will not be felt.",
                 "In LUT mode, drag points, add points or remove the selected point. The final point controls where the curve ends.",
+                "The editor's horizontal scale expands automatically to show every LUT point, including points above 40 counts/ms. To copy an exact curve, paste points in the x,y;x,y field and select Use Typed Points. Example: 10.0,0.5;26.0,0.5;26.01,0.75;60.0,1.0;72.0,1.01.",
                 "",
                 "6. ADVANCED SETTINGS",
                 "Device & Input: configure DPI and polling rate only when needed. A value of 0 keeps automatic detection where available.",
