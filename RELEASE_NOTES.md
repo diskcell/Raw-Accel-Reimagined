@@ -1,3 +1,19 @@
+# Raw Accel Reimagined 1.8.8
+
+## English
+
+- Code Modularization (Block 1): Extracted `ThemeManager`, `Localization`, `DriverClient`, and `ProfileService` out of `MainWindow.xaml.cs`, reducing the main window code-behind by 769 lines (from 4,588 to 3,819) with zero behavior regressions across themes, EN/PT-BR translations, driver calls, and profile rules.
+- Updater Polish & Security: Replaced the updater's native Windows Forms message boxes with a themed dark WPF dialog showing the error message and log path (keeping the native dialog as a fallback). Added strict `--target` validation before waiting for the app and before installing, rejecting relative/UNC paths, drive roots, junctions/symlinks, protected system directories, and folders missing `RawAccelReimagined.exe`.
+- Automated Tests: Expanded the unit test suite from 47 to 68 passing tests covering theme palettes/fallbacks, localization, profile rules, and updater `--target` validation.
+
+## Português
+
+- Modularização do código (Bloco 1): Extraídos `ThemeManager`, `Localization`, `DriverClient` e `ProfileService` de dentro do `MainWindow.xaml.cs`, reduzindo o code-behind da janela principal em 769 linhas (de 4.588 para 3.819) sem alterar o comportamento dos temas, traduções EN/PT-BR, chamadas ao driver e regras de perfis.
+- Polimento e segurança do atualizador: Substituídos os avisos nativos do Windows Forms no atualizador por um diálogo escuro tematizado em WPF exibindo a mensagem de erro e o caminho do log (mantendo o diálogo nativo como fallback). Adicionada validação rigorosa do parâmetro `--target` antes de aguardar o app e antes da instalação, rejeitando caminhos relativos/UNC, raízes de unidade, junções/links simbólicos, pastas protegidas e diretórios sem `RawAccelReimagined.exe`.
+- Testes automatizados: Suíte de testes unitários expandida de 47 para 68 testes passando, cobrindo paletas/fallback de temas, localização, regras de perfis e validação de `--target` no atualizador.
+
+---
+
 # Raw Accel Reimagined 1.8.7
 
 ## English

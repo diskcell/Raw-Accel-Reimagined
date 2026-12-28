@@ -25,14 +25,16 @@ namespace RawAccelUpdater
         {
             string logPath = CreateLogPath();
             string target = null;
-            string launch = "RawAccelReimagined.exe";
+            string launch = UpdaterTarget.ApplicationExecutable;
             bool noLaunch = false;
             try
             {
                 Dictionary<string, string> options = ParseArguments(args);
                 string package = Required(options, "package");
-                target = Path.GetFullPath(Required(options, "target"));
-                launch = options.ContainsKey("launch") ? options["launch"] : "RawAccelReimagined.exe";
+                string requestedTarget;
+                options.TryGetValue("target", out requestedTarget);
+                target = UpdaterTarget.Validate(requestedTarget);
+                if (options.ContainsKey("launch")) launch = options["launch"];
                 string version = options.ContainsKey("version") ? options["version"] : String.Empty;
                 int processId = ParseProcessId(options);
                 noLaunch = options.ContainsKey("no-launch");
@@ -57,7 +59,7 @@ namespace RawAccelUpdater
             catch (Exception ex)
             {
                 Log(logPath, "ERROR: " + ex);
-                ShowError(logPath, ex.Message);
+                UpdaterDialog.ShowError(logPath, ex.Message);
                 if (!noLaunch && !String.IsNullOrEmpty(target)) TryRelaunch(target, launch, logPath);
                 return 1;
             }
@@ -84,7 +86,7 @@ namespace RawAccelUpdater
         private static void InstallPackage(string package, string target, string logPath)
         {
             if (!File.Exists(package)) throw new FileNotFoundException("The update package was not found.", package);
-            if (!Directory.Exists(target)) throw new DirectoryNotFoundException("The application folder was not found: " + target);
+            UpdaterTarget.Validate(target);
             if (new FileInfo(package).Length > MaximumPackageBytes)
                 throw new InvalidDataException("The update package is larger than the allowed limit.");
 
@@ -157,9 +159,9 @@ namespace RawAccelUpdater
 
         private static string FindPackageRoot(string staging)
         {
-            string direct = Path.Combine(staging, "RawAccelReimagined.exe");
+            string direct = Path.Combine(staging, UpdaterTarget.ApplicationExecutable);
             if (File.Exists(direct)) return staging;
-            string[] candidates = Directory.GetFiles(staging, "RawAccelReimagined.exe", SearchOption.AllDirectories);
+            string[] candidates = Directory.GetFiles(staging, UpdaterTarget.ApplicationExecutable, SearchOption.AllDirectories);
             if (candidates.Length != 1)
                 throw new InvalidDataException("The update package does not contain one valid RawAccelReimagined.exe.");
             return Path.GetDirectoryName(candidates[0]);
@@ -193,7 +195,7 @@ namespace RawAccelUpdater
                     File.Copy(source, destination, true);
                     installed.Add(relative);
                 }
-                if (!File.Exists(Path.Combine(targetRoot, "RawAccelReimagined.exe")))
+                if (!File.Exists(Path.Combine(targetRoot, UpdaterTarget.ApplicationExecutable)))
                     throw new InvalidDataException("The updated application executable is missing.");
             }
             catch
@@ -300,17 +302,6 @@ namespace RawAccelUpdater
         private static void Log(string path, string message)
         {
             try { File.AppendAllText(path, DateTime.Now.ToString("u", CultureInfo.InvariantCulture) + " " + message + Environment.NewLine); }
-            catch { }
-        }
-
-        private static void ShowError(string logPath, string message)
-        {
-            try
-            {
-                System.Windows.Forms.MessageBox.Show(
-                    "Raw Accel Reimagined could not be updated.\n\n" + message + "\n\nLog: " + logPath,
-                    "Raw Accel Reimagined Updater", System.Windows.Forms.MessageBoxButtons.OK, System.Windows.Forms.MessageBoxIcon.Error);
-            }
             catch { }
         }
 

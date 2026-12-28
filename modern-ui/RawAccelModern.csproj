@@ -52,7 +52,11 @@
     <Compile Include="AppDialog.cs" />
     <Compile Include="CrashReporter.cs" />
     <Compile Include="CurveMath.cs" />
+    <Compile Include="DriverClient.cs" />
+    <Compile Include="Localization.cs" />
+    <Compile Include="ProfileService.cs" />
     <Compile Include="SettingsStore.cs" />
+    <Compile Include="ThemeManager.cs" />
     <Compile Include="MainWindow.xaml.cs">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </Compile>

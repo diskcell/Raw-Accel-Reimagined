@@ -26,7 +26,7 @@ namespace RawAccelModern
 {
     public partial class MainWindow : Window
     {
-        internal bool IsPortugueseLanguage { get { return currentLanguage == "pt-BR"; } }
+        internal bool IsPortugueseLanguage { get { return currentLanguage == Localization.PortugueseLanguage; } }
         private string rootDirectory;
         private string settingsPath;
         private JObject settings;
@@ -36,7 +36,7 @@ namespace RawAccelModern
         private HwndSource windowSource;
         private byte[] rawInputBuffer;
         private GCHandle rawInputBufferHandle;
-        private bool writerOperationInProgress;
+        private readonly DriverClient driverClient;
         private long lastRawTimestamp;
         private long lastMarkerTimestamp;
         private double smoothedOutputSpeed;
@@ -63,12 +63,12 @@ namespace RawAccelModern
         private bool allowApplicationExit;
         private bool trayMessageShown;
         private WindowState stateBeforeTray = WindowState.Maximized;
-        private string currentLanguage = "en";
+        private string currentLanguage = Localization.DefaultLanguage;
         private bool changingLanguage;
         private bool autoCheckUpdates = true;
         private bool updateCheckRunning;
         private string whatsNewReleaseUrl;
-        private string currentTheme = "dark-blue";
+        private string currentTheme = ThemeManager.DefaultThemeKey;
         private readonly HashSet<string> ignoredDeviceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private int lastMouseDx;
         private int lastMouseDy;
@@ -89,419 +89,6 @@ namespace RawAccelModern
         private static readonly double[] LutChartZoomSteps = { 10, 20, 40, 80, 100, 150, 200, 300, 500, 1000 };
         private readonly Stack<List<Point>> lutUndoHistory = new Stack<List<Point>>();
         private readonly Stack<List<Point>> lutRedoHistory = new Stack<List<Point>>();
-
-        private sealed class ThemePalette
-        {
-            public string Key;
-            public string DisplayName;
-            public readonly Dictionary<string, Color> Colors = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
-        }
-
-        private static readonly Dictionary<string, ThemePalette> ThemePalettes = CreateThemePalettes();
-        private static readonly Dictionary<string, string> OriginalThemeRoles = CreateOriginalThemeRoles();
-
-        private static readonly Dictionary<string, string> PortugueseText = new Dictionary<string, string>
-        {
-            { "Connected Devices", "Dispositivos conectados" },
-            { "Read-only mouse detection; no driver settings are changed", "Detecção de mouse somente leitura; nenhuma configuração do driver é alterada" },
-            { "Detect mice and associate profiles safely", "Detecte mouses e associe perfis com segurança" },
-            { "Waiting for device scan", "Aguardando detecção de dispositivos" },
-            { "Refresh Devices", "Atualizar dispositivos" },
-            { "No mouse devices were detected.", "Nenhum dispositivo de mouse foi detectado." },
-            { "Detection failed", "Falha na detecção" },
-            { "Connected", "Conectado" },
-            { "Uses default settings", "Usa configurações padrão" },
-            { "Specific configuration found", "Configuração específica encontrada" },
-            { "Device identifier", "Identificador do dispositivo" },
-            { "Associate Profile", "Associar perfil" },
-            { "Use Default", "Usar padrão" },
-            { "Assigned profile", "Perfil associado" },
-            { "Mouse profile assignment", "Associação de perfil do mouse" },
-            { "A mouse associated with a profile only uses that assigned profile.", "Um mouse associado a um perfil utiliza somente o perfil atribuído a ele." },
-            { "Checking the selected profile...", "Verificando o perfil selecionado..." },
-            { "Device profile applied", "Perfil do dispositivo aplicado" },
-            { "Device returned to default settings", "Dispositivo retornou às configurações padrão" },
-            { "Device association was not applied", "A associação do dispositivo não foi aplicada" },
-            { "Device Association", "Associação de dispositivo" },
-            { "Show ignored devices", "Mostrar dispositivos ignorados" },
-            { "Not a Mouse", "Não é mouse" },
-            { "Restore Device", "Restaurar dispositivo" },
-            { "Ignored in this app", "Ignorado neste aplicativo" },
-            { "All detected devices are ignored.", "Todos os dispositivos detectados estão ignorados." },
-            { "Profile Management", "Gerenciamento de perfis" },
-            { "Create a clean profile or duplicate the selected profile", "Crie um perfil limpo ou duplique o perfil selecionado" },
-            { "Create, duplicate or rename the selected profile", "Crie, duplique ou renomeie o perfil selecionado" },
-            { "Create, duplicate, rename or delete profiles safely", "Crie, duplique, renomeie ou exclua perfis com segurança" },
-            { "Manage and transfer profiles safely", "Gerencie e transfira perfis com segurança" },
-            { "Selected profile", "Perfil selecionado" },
-            { "New profile name", "Nome do novo perfil" },
-            { "Create Clean Profile", "Criar perfil limpo" },
-            { "Duplicate Selected", "Duplicar selecionado" },
-            { "Rename Selected", "Renomear selecionado" },
-            { "Replacement profile when deleting", "Perfil substituto ao excluir" },
-            { "Delete Selected", "Excluir selecionado" },
-            { "Export Selected", "Exportar selecionado" },
-            { "Import Profile", "Importar perfil" },
-            { "Profile created", "Perfil criado" },
-            { "Profile duplicated", "Perfil duplicado" },
-            { "Profile renamed", "Perfil renomeado" },
-            { "Profile deleted", "Perfil excluído" },
-            { "Profile exported", "Perfil exportado" },
-            { "Profile export failed", "Falha ao exportar perfil" },
-            { "Profile imported", "Perfil importado" },
-            { "Profile import failed", "Falha ao importar perfil" },
-            { "Unsupported profile file.", "Arquivo de perfil não compatível." },
-            { "The imported profile is missing or invalid.", "O perfil importado está ausente ou é inválido." },
-            { "This profile name already exists. Enter a different name in New profile name and import again.", "Este nome de perfil já existe. Informe outro nome em Nome do novo perfil e importe novamente." },
-            { "Profile operation failed", "Falha na operação de perfil" },
-            { "Profile name is required.", "O nome do perfil é obrigatório." },
-            { "A profile with this name already exists.", "Já existe um perfil com este nome." },
-            { "Profile name contains invalid characters.", "O nome do perfil contém caracteres inválidos." },
-            { "The last profile cannot be deleted.", "O último perfil não pode ser excluído." },
-            { "Select a replacement profile before deleting.", "Selecione um perfil substituto antes de excluir." },
-            { "Smoothing & Stability", "Suavização e estabilidade" },
-            { "Controls acceleration stability and abnormal speed spikes", "Controla a estabilidade da aceleração e picos anormais de velocidade" },
-            { "Input Smoothing (ms)", "Suavização de entrada (ms)" },
-            { "Sensitivity Smoothing (ms)", "Suavização da sensibilidade (ms)" },
-            { "Output Smoothing (ms)", "Suavização de saída (ms)" },
-            { "Input Speed Cap", "Limite da velocidade de entrada" },
-            { "Visual Preview", "Prévia visual" },
-            { "Illustrative preview — changing a value updates this view only.", "Prévia ilustrativa — alterar um valor atualiza somente esta visualização." },
-            { "Raw input", "Entrada bruta" },
-            { "Stabilized response", "Resposta estabilizada" },
-            { "Input cap", "Limite de entrada" },
-            { "Direction Preview", "Prévia direcional" },
-            { "Relative output by direction. This preview does not modify the driver.", "Saída relativa por direção. Esta prévia não altera o driver." },
-            { "Example: movement 8° above horizontal", "Exemplo: movimento 8° acima da horizontal" },
-            { "Corrected to horizontal", "Corrigido para horizontal" },
-            { "No correction at this angle", "Sem correção neste ângulo" },
-            { "0 disables each option. Output smoothing can add input latency.", "0 desativa cada opção. A suavização de saída pode adicionar latência." },
-            { "Apply Smoothing Settings", "Aplicar suavização" },
-            { "Smoothing settings applied", "Configurações de suavização aplicadas" },
-            { "Smoothing settings were not applied", "As configurações de suavização não foram aplicadas" },
-            { "Smoothing values must be between 0 and 100 ms.", "Os valores de suavização devem estar entre 0 e 100 ms." },
-            { "Input Speed Cap must be 0 or between 0.10 and 1000.00 counts/ms.", "O limite da velocidade de entrada deve ser 0 ou estar entre 0,10 e 1000,00 counts/ms." },
-            { "Input speed calculation parameters were not found.", "Os parâmetros de cálculo da velocidade de entrada não foram encontrados." },
-            { "Vertical Response", "Resposta vertical" },
-            { "Axis Tuning", "Ajuste de eixos" },
-            { "Directional Adjustments (Advanced)", "Ajustes direcionais (avançado)" },
-            { "Optional separate tuning for left, right, up and down", "Ajustes opcionais separados para esquerda, direita, cima e baixo" },
-            { "Directional sensitivity and vertical response", "Sensibilidade direcional e resposta vertical" },
-            { "Directional controls not shown on Charts", "Controles direcionais não exibidos em Gráficos" },
-            { "Base Y/X Ratio", "Proporção base Y/X" },
-            { "Left / Right Ratio", "Proporção esquerda / direita" },
-            { "Up / Down Ratio", "Proporção cima / baixo" },
-            { "Rotation (degrees)", "Rotação (graus)" },
-            { "Angle Snapping (degrees)", "Ajuste angular (graus)" },
-            { "Values above 1.00 increase the named direction. Rotation and snapping are limited for safety.", "Valores acima de 1,00 aumentam a direção indicada. A rotação e o ajuste angular são limitados por segurança." },
-            { "Values above 1.00 increase the named direction. Angle snapping is limited for safety.", "Valores acima de 1,00 aumentam a direção indicada. O ajuste angular é limitado por segurança." },
-            { "Apply Axis Settings", "Aplicar ajustes de eixo" },
-            { "Axis settings applied", "Ajustes de eixo aplicados" },
-            { "Axis settings were not applied", "Os ajustes de eixo não foram aplicados" },
-            { "Directional ratios must be between 0.10 and 10.00.", "As proporções direcionais devem estar entre 0,10 e 10,00." },
-            { "Vertical Activation and Strength must be between 0.10 and 5.00.", "A Ativação vertical e a Intensidade vertical devem estar entre 0,10 e 5,00." },
-            { "Rotation must be between -180 and 180 degrees.", "A rotação deve estar entre -180 e 180 graus." },
-            { "Angle Snapping must be between 0 and 45 degrees.", "O ajuste angular deve estar entre 0 e 45 graus." },
-            { "The selected profile was not found.", "O perfil selecionado não foi encontrado." },
-            { "Charts", "Gráficos" },
-            { "Advanced", "Avançado" },
-            { "Themes", "Temas" },
-            { "Appearance & Themes", "Aparência e temas" },
-            { "Choose a visual style. This does not change mouse acceleration settings.", "Escolha um estilo visual. Isso não altera as configurações de aceleração do mouse." },
-            { "Current theme: Dark Blue", "Tema atual: Azul escuro" },
-            { "Dark Blue", "Azul escuro" },
-            { "Dark", "Escuro" },
-            { "Light", "Claro" },
-            { "Midnight Purple", "Roxo meia-noite" },
-            { "Emerald", "Esmeralda" },
-            { "Deep navy surfaces with vivid blue accents", "Superfícies azul-marinho com detalhes em azul vivo" },
-            { "Neutral black and graphite for fewer distractions", "Preto e grafite neutros para reduzir distrações" },
-            { "Bright surfaces with clear contrast for daytime use", "Superfícies claras com bom contraste para uso durante o dia" },
-            { "A deep purple style with softer highlights", "Um estilo roxo profundo com destaques mais suaves" },
-            { "Dark green surfaces with an energetic accent", "Superfícies verde-escuras com um destaque vibrante" },
-            { "Help", "Ajuda" },
-            { "Help Center", "Central de ajuda" },
-            { "Learn the essentials, solve common problems and find project resources.", "Aprenda o essencial, resolva problemas comuns e encontre recursos do projeto." },
-            { "Getting Started", "Primeiros passos" },
-            { "A safe first configuration in four steps", "Uma primeira configuração segura em quatro etapas" },
-            { "Choose or create a profile", "Escolha ou crie um perfil" },
-            { "Use the profile selector at the top. Device associations can be managed in Advanced.", "Use o seletor de perfil na parte superior. As associações de dispositivos podem ser gerenciadas em Avançado." },
-            { "Set your base sensitivity", "Defina sua sensibilidade base" },
-            { "Start with Sens Multiplier at 1.00 and select the curve that best matches the response you want.", "Comece com o Multiplicador de sensibilidade em 1,00 e selecione a curva que melhor corresponde à resposta desejada." },
-            { "Adjust gradually and watch the graph", "Ajuste gradualmente e observe o gráfico" },
-            { "Small changes are easier to evaluate. The mouse marker shows where your current movement reaches the curve.", "Pequenas alterações são mais fáceis de avaliar. O marcador do mouse mostra onde o movimento atual alcança a curva." },
-            { "Save and apply", "Salve e aplique" },
-            { "Changes only reach the driver after Save & Apply. Test the result before making another large adjustment.", "As mudanças só chegam ao driver após Salvar e aplicar. Teste o resultado antes de fazer outro ajuste grande." },
-            { "Curve Guide", "Guia de curvas" },
-            { "Choose a curve based on the behavior you want", "Escolha uma curva com base no comportamento desejado" },
-            { "Smooth and progressive. Recommended as a comfortable starting point.", "Suave e progressiva. Recomendada como um ponto de partida confortável." },
-            { "Precise mathematical control over rate, exponent, threshold and cap.", "Controle matemático preciso sobre taxa, expoente, limiar e limite." },
-            { "Free point-by-point editing. The vertical value is the output-to-input ratio.", "Edição livre ponto a ponto. O valor vertical é a proporção entre saída e entrada." },
-            { "Common Questions", "Dúvidas comuns" },
-            { "Why did my change not affect the mouse?", "Por que minha alteração não afetou o mouse?" },
-            { "Confirm that you pressed Save & Apply and that the mouse is using the selected profile. An associated mouse only uses its assigned profile.", "Confirme que você clicou em Salvar e aplicar e que o mouse está usando o perfil selecionado. Um mouse associado utiliza somente o perfil atribuído a ele." },
-            { "Why does the LUT graph show a high value without making the mouse faster?", "Por que o gráfico LUT mostra um valor alto sem deixar o mouse mais rápido?" },
-            { "The selected profile may not control that mouse, or the high point may be outside the speed you actually reach. Watch the live marker and profile assignment notice.", "O perfil selecionado pode não controlar esse mouse, ou o ponto alto pode estar fora da velocidade que você realmente alcança. Observe o marcador ao vivo e o aviso de associação de perfil." },
-            { "Does closing the window disable acceleration?", "Fechar a janela desativa a aceleração?" },
-            { "The close button hides the app in the notification area. Use the tray menu and choose Close (disable acceleration) to stop the driver effect.", "O botão de fechar oculta o aplicativo na área de notificação. Use o menu da bandeja e escolha Fechar (desativar aceleração) para interromper o efeito do driver." },
-            { "Quick Actions", "Ações rápidas" },
-            { "Documentation and project links", "Documentação e links do projeto" },
-            { "Open Complete Guide", "Abrir guia completo" },
-            { "Open FAQ", "Abrir perguntas frequentes" },
-            { "Open GitHub Project", "Abrir projeto no GitHub" },
-            { "View Releases", "Ver versões" },
-            { "Application Status", "Status do aplicativo" },
-            { "Snapshot taken when this page was opened", "Resumo atualizado quando esta página foi aberta" },
-            { "Go to Charts", "Ir para Gráficos" },
-            { "Open Driver & Recovery", "Abrir Driver e recuperação" },
-            { "Safety Tips", "Dicas de segurança" },
-            { "- Export important profiles before major experiments.", "- Exporte perfis importantes antes de grandes experimentos." },
-            { "- Change one parameter at a time and test it.", "- Altere um parâmetro por vez e teste o resultado." },
-            { "- Use Restore Defaults for a safe preview, then Save & Apply only if desired.", "- Use Restaurar padrões para uma prévia segura e depois Salvar e aplicar somente se desejar." },
-            { "Unable to open help", "Não foi possível abrir a ajuda" },
-            { "The requested help resource could not be found.", "O recurso de ajuda solicitado não foi encontrado." },
-            { "Complete Guide", "Guia completo" },
-            { "Frequently Asked Questions", "Perguntas frequentes" },
-            { "Built-in documentation", "Documentação integrada" },
-            { "This viewer keeps the documentation inside the application.", "Este visualizador mantém a documentação dentro do aplicativo." },
-            { "Close Guide", "Fechar guia" },
-            { "Application Updates", "Atualizações do aplicativo" },
-            { "Automatically check for updates", "Verificar atualizações automaticamente" },
-            { "Check for Updates", "Verificar atualizações" },
-            { "What's New", "Novidades" },
-            { "Updated successfully", "Atualizado com sucesso" },
-            { "Your profiles and settings were preserved.", "Seus perfis e configurações foram preservados." },
-            { "View release details", "Ver detalhes da versão" },
-            { "Continue", "Continuar" },
-            { "This update was installed successfully. Open the release details to see the complete list of changes.", "Esta atualização foi instalada com sucesso. Abra os detalhes da versão para ver a lista completa de mudanças." },
-            { "Acceleration", "Aceleração" },
-            { "Last (x, y): (0, 0)", "Último (x, y): (0, 0)" },
-            { "Current", "Atual" },
-            { "Lock", "Travar" },
-            { "Sens Multiplier", "Multiplicador de sensibilidade" },
-            { "Y / X Ratio", "Proporção Y / X" },
-            { "Rotation", "Rotação" },
-            { "Curve / Profile", "Curva / Perfil" },
-            { "Natural", "Natural" },
-            { "Natural Curve Parameters", "Parâmetros da curva Natural" },
-            { "Smooth progressive curve with a configurable start, rise and ceiling", "Curva progressiva suave com início, subida e limite configuráveis" },
-            { "Classic Curve Parameters", "Parâmetros da curva Clássica" },
-            { "Quake-style curve with configurable rate, exponent, threshold and cap", "Curva no estilo Quake com taxa, expoente, limiar e limite configuráveis" },
-            { "Mode-specific editor pending", "Editor específico do modo pendente" },
-            { "Existing parameters are preserved when applying. A dedicated editor will be added in a separate tested stage.", "Os parâmetros existentes são preservados ao aplicar. Um editor dedicado será adicionado em uma etapa separada e testada." },
-            { "No acceleration parameters", "Sem parâmetros de aceleração" },
-            { "No Accel uses only the base sensitivity and directional settings. Curve parameters are not applied.", "Sem aceleração usa somente a sensibilidade base e os ajustes direcionais. Parâmetros de curva não são aplicados." },
-            { "Classic", "Clássico" },
-            { "Jump", "Salto" },
-            { "Synchronous", "Síncrono" },
-            { "Power", "Potência" },
-            { "No Accel", "Sem aceleração" },
-            { "Gain", "Ganho" },
-            { "Acceleration Rate", "Taxa de aceleração" },
-            { "Classic Exponent", "Expoente clássico" },
-            { "Cap Mode", "Modo do limite" },
-            { "Input & Output", "Entrada e saída" },
-            { "Input Cap", "Limite de entrada" },
-            { "Output Cap", "Limite de saída" },
-            { "Decay Rate", "Taxa de decaimento" },
-            { "Input Offset", "Deslocamento de entrada" },
-            { "Limit", "Limite" },
-            { "Vertical Activation", "Ativação vertical" },
-            { "Starts vertical accel earlier", "Inicia a aceleração vertical mais cedo" },
-            { "Vertical Accel Strength", "Intensidade da aceleração vertical" },
-            { "Extra vertical curve range", "Aumenta a faixa da curva vertical" },
-            { "Decimals: 1.05 or 1,05", "Decimais: 1.05 ou 1,05" },
-            { "Apply", "Aplicar" },
-            { "Reset", "Redefinir" },
-            { "↻  Restore Defaults", "↻  Restaurar padrões" },
-            { "Restore Defaults", "Restaurar padrões" },
-            { "Sensitivity", "Sensibilidade" },
-            { "✓  Save & Apply", "✓  Salvar e aplicar" },
-            { "Save & Apply", "Salvar e aplicar" },
-            { "Drag Natural handles, then press Save & Apply", "Arraste os controles Natural e depois clique em Salvar e aplicar" },
-            { "Drag Classic handles, then press Save & Apply", "Arraste os controles Clássicos e depois clique em Salvar e aplicar" },
-            { "Drag LUT points freely, then press Save & Apply", "Arraste livremente os pontos LUT e depois clique em Salvar e aplicar" },
-            { "Convert this curve to LUT for free editing", "Converta esta curva para LUT para editar livremente" },
-            { "Pending — press Save & Apply", "Pendente — clique em Salvar e aplicar" },
-            { "Curve Start", "Início da curva" },
-            { "Curve Rise", "Subida da curva" },
-            { "Curve Limit", "Limite da curva" },
-            { "Classic Start", "Início Clássico" },
-            { "Classic Rate", "Taxa Clássica" },
-            { "Classic Shape", "Formato Clássico" },
-            { "Classic Cap", "Limite Clássico" },
-            { "Convert to Free Edit (LUT)", "Converter para edição livre (LUT)" },
-            { "Free Curve Editor (LUT)", "Editor de curva livre (LUT)" },
-            { "Drag points in any direction. Values are saved only after Save & Apply.", "Arraste os pontos em qualquer direção. Os valores são salvos somente após Salvar e aplicar." },
-            { "The final point controls where the curve ends.", "O ponto final controla onde a curva termina." },
-            { "The final point controls where the curve ends. Input speeds above 40 counts/ms are supported.", "O ponto final controla onde a curva termina. Velocidades de entrada acima de 40 counts/ms são compatíveis." },
-            { "Paste points as x,y;x,y. Input speeds above 40 counts/ms are supported.", "Cole os pontos como x,y;x,y. Velocidades de entrada acima de 40 counts/ms são compatíveis." },
-            { "Use Typed Points", "Usar pontos digitados" },
-            { "Values are stored as original x,y points; no ratio conversion is applied.", "Os valores são salvos como pontos x,y originais; nenhuma conversão de proporção é aplicada." },
-            { "Undo", "Desfazer" },
-            { "Redo", "Refazer" },
-            { "Zoom In", "Ampliar" },
-            { "Zoom Out", "Reduzir" },
-            { "Chart View Range (counts/ms)", "Faixa de visualização do gráfico (counts/ms)" },
-            { "0 uses the automatic LUT scale. This only changes the chart view; it does not change the driver or LUT points.", "0 usa a escala LUT automática. Isso altera somente a visualização; não muda o driver nem os pontos LUT." },
-            { "Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order.", "Pontos LUT inválidos. Use x,y;x,y com pelo menos dois pontos em velocidade de entrada crescente." },
-            { "Typed LUT points loaded — press Save & Apply", "Pontos LUT digitados carregados — clique em Salvar e aplicar" },
-            { "Final Level", "Nível final" },
-            { "The LUT points could not be persisted correctly.", "Os pontos LUT não puderam ser salvos corretamente." },
-            { "editable points", "pontos editáveis" },
-            { "Add Point", "Adicionar ponto" },
-            { "Remove Selected", "Remover selecionado" },
-            { "Free Edit Conversion", "Conversão para edição livre" },
-            { "The current curve will be converted to LUT points. Its shape will be preserved approximately, but the original mathematical mode will be replaced. Continue?", "A curva atual será convertida em pontos LUT. Seu formato será preservado aproximadamente, mas o modo matemático original será substituído. Continuar?" },
-            { "Accelerated Sensitivity", "Sensibilidade acelerada" },
-            { "Last Mouse Move", "Último movimento do mouse" },
-            { "Ratio", "Proporção" },
-            { "Output @ 10", "Saída @ 10" },
-            { "Input Speed (counts/ms)", "Velocidade de entrada (counts/ms)" },
-            { "Ratio of Output to Input", "Proporção entre saída e entrada" },
-            { "Driver status:", "Status do driver:" },
-            { "Input:", "Entrada:" },
-            { "Output:", "Saída:" },
-            { "Device & Input", "Dispositivo e entrada" },
-            { "Default settings used for connected mouse devices", "Configurações padrão para os mouses conectados" },
-            { "Mouse DPI", "DPI do mouse" },
-            { "0 disables DPI normalization", "0 desativa a normalização de DPI" },
-            { "Polling Rate (Hz)", "Taxa de polling (Hz)" },
-            { "0 uses automatic detection; valid manual range 125–8000", "0 usa detecção automática; faixa manual válida 125–8000" },
-            { "Use a constant interval based on polling rate", "Usar intervalo constante baseado na taxa de polling" },
-            { "Disable acceleration for default devices", "Desativar aceleração nos dispositivos padrão" },
-            { "DPI normalization changes the speed unit used by the curve. Polling rate should remain 0 unless automatic timing causes stutter. These settings do not change the acceleration formulas.", "A normalização de DPI altera a unidade de velocidade usada pela curva. Mantenha o polling em 0, exceto se a detecção automática causar travamentos. Estas opções não alteram as fórmulas de aceleração." },
-            { "Apply Device Settings", "Aplicar configurações do dispositivo" },
-            { "Driver Control", "Controle do driver" },
-            { "Driver & Recovery", "Driver e recuperação" },
-            { "Check the driver or reapply settings already saved on disk", "Verifique o driver ou reaplique as configurações já salvas no disco" },
-            { "Not tested", "Não testado" },
-            { "Test Driver Connection", "Testar conexão do driver" },
-            { "Reapply Saved Configuration", "Reaplicar configuração salva" },
-            { "Disable Acceleration", "Desativar aceleração" },
-            { "Advanced — Stage 1", "Avançado — Etapa 1" },
-            { "This first stage contains only device timing and safe driver controls. Axis tuning, smoothing and per-device profiles will be added and tested separately.", "Esta primeira etapa contém apenas temporização do dispositivo e controles seguros do driver. Ajustes de eixo, suavização e perfis por dispositivo serão adicionados e testados separadamente." },
-            { "Ready", "Pronto" },
-            { "Checking for updates...", "Verificando atualizações..." },
-            { "Downloading update...", "Baixando atualização..." },
-            { "Preparing installation...", "Preparando instalação..." },
-            { "Active", "Ativo" },
-            { "Disabled", "Desativado" },
-            { "Configuration error", "Erro de configuração" },
-            { "Apply failed", "Falha ao aplicar" },
-            { "Connected — acceleration active", "Conectado — aceleração ativa" },
-            { "Connected — acceleration disabled", "Conectado — aceleração desativada" },
-            { "Connected — saved configuration reapplied", "Conectado — configuração salva reaplicada" },
-            { "Device settings applied", "Configurações do dispositivo aplicadas" },
-            { "Values reloaded from settings.json", "Valores recarregados do settings.json" },
-            { "Device settings were not applied", "As configurações do dispositivo não foram aplicadas" },
-            { "Driver communication failed", "Falha na comunicação com o driver" },
-            { "Profile apply failed", "Falha ao aplicar o perfil" },
-            { "Could not disable acceleration", "Não foi possível desativar a aceleração" },
-            { "Open", "Abrir" },
-            { "Close (disable acceleration)", "Fechar (desativar aceleração)" },
-            { "Raw Accel is still active", "Raw Accel continua ativo" },
-            { "Double-click to open or right-click to close.", "Clique duas vezes para abrir ou use o botão direito para fechar." },
-            { "The modern interface uses the selected modern palette.", "A interface moderna usa a paleta moderna selecionada." },
-            { "Unable to load the Raw Accel configuration.", "Não foi possível carregar a configuração do Raw Accel." },
-            { "The program was not closed because it could not disable acceleration in the driver.", "O programa não foi encerrado porque não conseguiu desativar a aceleração no driver." },
-            { "No configuration was applied.", "Nenhuma configuração foi aplicada." },
-            { "Invalid value in {0}.", "Valor inválido em {0}." },
-            { "{0} must be an integer.", "{0} deve ser um número inteiro." },
-            { "{0} is outside the allowed range.", "{0} está fora do intervalo permitido." },
-            { "Mouse DPI must be 0 or between 50 and 100000.", "O DPI do mouse deve ser 0 ou estar entre 50 e 100000." },
-            { "Polling Rate must be 0 or between 125 and 8000 Hz.", "A taxa de polling deve ser 0 ou estar entre 125 e 8000 Hz." },
-            { "Enter a Polling Rate to use a constant interval.", "Informe uma taxa de polling para usar intervalo constante." },
-            { "The original engine rejected the configuration.", "O motor original recusou a configuração." },
-            { "Could not start writer.exe.", "Não foi possível iniciar writer.exe." },
-            { "The driver did not respond within the expected time.", "O driver não respondeu dentro do tempo esperado." }
-            ,{ "Unable to connect the window to Raw Input.", "Não foi possível conectar a janela ao Raw Input." }
-            ,{ "Windows rejected Raw Input registration.", "O Windows recusou o registro de Raw Input." }
-            ,{ "No profiles were found in settings.json.", "Nenhum perfil foi encontrado em settings.json." }
-            ,{ "defaultDeviceConfig was not found.", "defaultDeviceConfig não foi encontrado." }
-            ,{ "The configuration was rejected by the original Raw Accel engine.", "A configuração foi recusada pelo motor original do Raw Accel." }
-            ,{ "Classic parameters cannot be negative, and the exponent must be greater than zero.", "Os parâmetros Clássicos não podem ser negativos e o expoente deve ser maior que zero." }
-        };
-
-        private static readonly Dictionary<string, string> HelpTextEnglish = new Dictionary<string, string>
-        {
-            { "Connected Devices", "Lists mouse-capable HID interfaces using the original Raw Accel enumerator. Some keyboards also expose a mouse interface; use Not a Mouse to hide them locally. Refresh and ignore do not edit settings.json. Profile association requires confirmation, backup and complete validation." },
-            { "Profile Management", "Create, duplicate, rename and delete profiles with complete validation and backups. Deleting requires a replacement profile for device associations. Export and import transfer only profile values and never include device IDs or local preferences." },
-            { "Rename Selected", "Renames the profile currently selected at the top using the name entered in New profile name. Device associations are updated automatically. The curve values are not changed, and confirmation is required before saving." },
-            { "Delete Selected", "Deletes the profile selected at the top. You must explicitly choose another profile as its replacement. Devices assigned to the deleted profile are moved to that replacement. The last remaining profile cannot be deleted." },
-            { "Export Selected", "Saves only the selected profile in a portable Raw Accel Reimagined file. Device IDs, device associations and local preferences are never included. Exporting does not change settings.json or the driver." },
-            { "Import Profile", "Loads a Raw Accel Reimagined profile file after complete validation. If its name already exists, enter a different name in New profile name before importing. Import creates a backup, never imports device IDs and requires confirmation before applying to the driver." },
-            { "Input Smoothing (ms)", "Smooths the input values used to calculate mouse speed and acceleration. Higher half-life values reduce sensor noise but make acceleration react more slowly. Start between 1 and 3 ms; 0 disables it." },
-            { "Sensitivity Smoothing (ms)", "Smooths rapid changes in the acceleration multiplier without directly averaging the final cursor movement. It can make transitions steadier with less latency than output smoothing. Start between 1 and 3 ms; 0 disables it." },
-            { "Output Smoothing (ms)", "Averages the final mouse output. This can make movement look smoother, but it adds direct input latency and reduces the immediate connection to the mouse. Keep it at 0 for competitive aiming." },
-            { "Input Speed Cap", "Limits the speed value used by the acceleration calculation to prevent abnormal sensor spikes from jumping far along the curve. 0 disables the cap. The unit is counts per millisecond." },
-            { "Sens Multiplier", "Multiplies the final mouse output at every speed. 1.00 keeps the base sensitivity; 1.20 makes all movement about 20% faster." },
-            { "Y / X Ratio", "Changes vertical sensitivity relative to horizontal sensitivity, equally for up and down. 1.05 makes vertical output about 5% faster." },
-            { "Rotation", "Rotates the reference axes used by horizontal, vertical and directional adjustments. Keep it at 0 unless your natural mouse movement is tilted." },
-            { "Curve / Profile", "Selects the mathematical acceleration curve. Natural and Classic have dedicated parameter editors. No Accel hides curve parameters. Jump, Synchronous and Power preserve their stored parameters until their dedicated editors are implemented." },
-            { "Convert to Free Edit (LUT)", "Samples the curve currently visible and converts it to editable LUT points. This works from Natural, Classic, Jump, Synchronous, Power or LUT. Arbitrary point editing cannot remain mathematically Classic or Natural, so conversion requires confirmation and is not saved until Apply." },
-            { "Gain", "When enabled, the selected shape is applied as gain—the rate at which output velocity changes—instead of directly as sensitivity. This can significantly change the feel of the same curve." },
-            { "Decay Rate", "Controls how quickly the Natural curve rises toward its limit after acceleration begins. Higher values make the transition happen sooner and more aggressively." },
-            { "Input Offset", "Sets the input speed threshold before acceleration begins. Below this speed, movement stays close to the base sensitivity." },
-            { "Limit", "Sets the upper strength or ceiling approached by the acceleration curve. Higher values allow a larger difference between slow and fast movements." },
-            { "Acceleration Rate", "Controls how strongly the Classic curve rises as mouse speed increases. Small changes can have a large effect when combined with a high exponent." },
-            { "Classic Exponent", "Controls the mathematical shape of the Classic curve. 2.00 reproduces a linear-style rise; higher values make acceleration increase more sharply at high speed." },
-            { "Cap Mode", "Chooses whether the Classic cap is defined by input speed, output ratio, or both. Input & Output lets the original engine reconcile both values." },
-            { "Input Cap", "Sets the input speed at which the Classic curve stops adding acceleration. It is used according to the selected Cap Mode." },
-            { "Output Cap", "Sets the maximum output ratio for the Classic curve. It is used according to the selected Cap Mode." },
-            { "Vertical Activation", "Changes how quickly vertical movement advances through the acceleration curve. Above 1.00 makes vertical acceleration activate earlier; below 1.00 makes it activate later. It affects both up and down." },
-            { "Vertical Accel Strength", "Scales only the accelerated part of vertical movement. Above 1.00 makes fast vertical movement gain more acceleration without directly increasing the base vertical sensitivity." },
-            { "Mouse DPI", "Normalizes input speed using the physical DPI of the mouse. Set the real DPI to make profiles more consistent between mice; use 0 to disable normalization." },
-            { "Polling Rate (Hz)", "Defines the expected mouse report rate. Leave it at 0 for automatic detection. Set a manual value only when automatic timing causes stutter or inconsistent acceleration." },
-            { "Use a constant interval based on polling rate", "Forces calculations to use a fixed time interval derived from the configured polling rate. It requires a manual polling rate and is mainly a troubleshooting option." },
-            { "Disable acceleration for default devices", "Prevents acceleration on devices that do not have a specific device profile. Enable it only when you want Raw Accel active exclusively on configured devices." },
-            { "Test Driver Connection", "Checks whether the application can read the active configuration from the Raw Accel driver. It does not save or change your profile." },
-            { "Reapply Saved Configuration", "Sends the configuration already stored in settings.json to the driver again. It does not save unsaved fields currently open on Charts. Use Save & Apply there when you change values." },
-            { "Disable Acceleration", "Deactivates acceleration in the driver immediately. The saved profile remains available and can be applied again later." },
-            { "Left / Right Ratio", "Changes leftward sensitivity relative to rightward sensitivity. 1.00 keeps both equal; 1.05 makes left movement about 5% faster than right." },
-            { "Up / Down Ratio", "Changes upward sensitivity relative to downward sensitivity. 1.00 keeps both equal; 1.05 makes upward movement about 5% faster than downward movement." },
-            { "Angle Snapping (degrees)", "Straightens movements that are close to the horizontal or vertical axes. 0 disables it; 1–3 is subtle; high values strongly correct the movement and can reduce free aim." }
-        };
-
-        private static readonly Dictionary<string, string> HelpTextPortuguese = new Dictionary<string, string>
-        {
-            { "Connected Devices", "Lista interfaces HID capazes de gerar movimentos de mouse usando o enumerador original do Raw Accel. Alguns teclados também expõem uma interface de mouse; use Não é mouse para ocultá-los localmente. Atualizar e ignorar não editam o settings.json. Associar perfil exige confirmação, backup e validação completa." },
-            { "Profile Management", "Crie, duplique, renomeie e exclua perfis com validação completa e backups. Excluir exige um perfil substituto para as associações de dispositivos. Exportar e importar transferem somente os valores do perfil, sem IDs de dispositivos ou preferências locais." },
-            { "Rename Selected", "Renomeia o perfil escolhido no topo usando o texto informado em Nome do novo perfil. As associações de dispositivos são atualizadas automaticamente. Os valores da curva não são alterados e uma confirmação é exigida antes de salvar." },
-            { "Delete Selected", "Exclui o perfil escolhido no topo. Você deve selecionar explicitamente outro perfil como substituto. Dispositivos associados ao perfil excluído são movidos para o substituto. O último perfil restante não pode ser excluído." },
-            { "Export Selected", "Salva somente o perfil selecionado em um arquivo portátil do Raw Accel Reimagined. IDs e associações de dispositivos e preferências locais nunca são incluídos. Exportar não altera o settings.json nem o driver." },
-            { "Import Profile", "Carrega um arquivo de perfil do Raw Accel Reimagined após validação completa. Se o nome já existir, informe outro nome em Nome do novo perfil antes de importar. A importação cria backup, nunca importa IDs de dispositivos e exige confirmação antes de aplicar ao driver." },
-            { "Input Smoothing (ms)", "Suaviza os valores de entrada usados para calcular a velocidade e a aceleração do mouse. Tempos maiores reduzem ruídos do sensor, mas fazem a aceleração reagir mais lentamente. Comece entre 1 e 3 ms; 0 desativa." },
-            { "Sensitivity Smoothing (ms)", "Suaviza mudanças rápidas no multiplicador de aceleração sem calcular uma média direta do movimento final. Pode estabilizar as transições com menos latência que a suavização de saída. Comece entre 1 e 3 ms; 0 desativa." },
-            { "Output Smoothing (ms)", "Calcula uma média da saída final do mouse. O movimento pode parecer mais suave, mas isso adiciona latência direta e reduz a resposta imediata. Mantenha em 0 para jogos competitivos." },
-            { "Input Speed Cap", "Limita a velocidade usada no cálculo da aceleração para impedir que picos anormais do sensor avancem demais pela curva. 0 desativa o limite. A unidade é counts por milissegundo." },
-            { "Sens Multiplier", "Multiplica a saída final do mouse em qualquer velocidade. 1,00 mantém a sensibilidade base; 1,20 deixa todos os movimentos aproximadamente 20% mais rápidos." },
-            { "Y / X Ratio", "Altera a sensibilidade vertical em relação à horizontal, igualmente para cima e para baixo. 1,05 deixa a saída vertical aproximadamente 5% mais rápida." },
-            { "Rotation", "Gira os eixos de referência usados nos ajustes horizontais, verticais e direcionais. Mantenha em 0, exceto se o movimento natural da sua mão for inclinado." },
-            { "Curve / Profile", "Seleciona a curva matemática de aceleração. Natural e Clássico possuem editores de parâmetros dedicados. Sem aceleração oculta os parâmetros da curva. Salto, Síncrono e Potência preservam seus valores até receberem editores dedicados." },
-            { "Convert to Free Edit (LUT)", "Amostra a curva atualmente visível e a converte em pontos LUT editáveis. Funciona a partir de Natural, Clássico, Salto, Síncrono, Potência ou LUT. Uma edição arbitrária não pode continuar matematicamente Clássica ou Natural, por isso a conversão exige confirmação e só é salva após Aplicar." },
-            { "Gain", "Quando ativado, o formato selecionado é aplicado como ganho — a taxa de mudança da velocidade de saída — em vez de ser aplicado diretamente como sensibilidade. Isso pode mudar bastante a sensação da mesma curva." },
-            { "Decay Rate", "Controla a rapidez com que a curva Natural sobe em direção ao limite após o início da aceleração. Valores maiores tornam a transição mais rápida e agressiva." },
-            { "Input Offset", "Define a velocidade de entrada necessária para a aceleração começar. Abaixo dessa velocidade, o movimento permanece próximo da sensibilidade base." },
-            { "Limit", "Define a força máxima ou o teto aproximado pela curva de aceleração. Valores maiores permitem uma diferença maior entre movimentos lentos e rápidos." },
-            { "Acceleration Rate", "Controla a intensidade com que a curva Clássica sobe conforme a velocidade do mouse aumenta. Pequenas alterações podem causar grande efeito quando combinadas com um expoente alto." },
-            { "Classic Exponent", "Controla o formato matemático da curva Clássica. 2,00 reproduz uma subida do tipo linear; valores maiores concentram mais aceleração nas velocidades altas." },
-            { "Cap Mode", "Escolhe se o limite Clássico será definido pela velocidade de entrada, pela proporção de saída ou por ambos. Entrada e saída permite que o motor original concilie os dois valores." },
-            { "Input Cap", "Define a velocidade de entrada na qual a curva Clássica para de adicionar aceleração. É usado conforme o Modo do limite selecionado." },
-            { "Output Cap", "Define a proporção máxima de saída da curva Clássica. É usado conforme o Modo do limite selecionado." },
-            { "Vertical Activation", "Muda a rapidez com que o movimento vertical avança pela curva de aceleração. Acima de 1,00 faz a aceleração vertical começar antes; abaixo de 1,00 faz começar depois. Afeta igualmente cima e baixo." },
-            { "Vertical Accel Strength", "Multiplica somente a parte acelerada do movimento vertical. Acima de 1,00 adiciona mais aceleração aos movimentos verticais rápidos sem aumentar diretamente a sensibilidade vertical base." },
-            { "Mouse DPI", "Normaliza a velocidade de entrada usando o DPI físico do mouse. Informe o DPI real para tornar os perfis mais consistentes entre mouses; use 0 para desativar a normalização." },
-            { "Polling Rate (Hz)", "Define a taxa esperada de envio de dados do mouse. Mantenha em 0 para detecção automática. Use um valor manual somente se a temporização automática causar travamentos ou aceleração inconsistente." },
-            { "Use a constant interval based on polling rate", "Força os cálculos a usarem um intervalo fixo derivado da taxa de polling configurada. Exige uma taxa manual e serve principalmente para solucionar problemas." },
-            { "Disable acceleration for default devices", "Impede a aceleração em dispositivos que não possuem um perfil específico. Ative somente se quiser usar o Raw Accel exclusivamente nos dispositivos configurados." },
-            { "Test Driver Connection", "Verifica se o aplicativo consegue ler a configuração ativa do driver Raw Accel. Esse teste não salva nem altera o perfil." },
-            { "Reapply Saved Configuration", "Envia novamente ao driver a configuração que já está armazenada no settings.json. Não salva campos ainda não aplicados na página Gráficos. Quando alterar valores, use Salvar e aplicar nessa página." },
-            { "Disable Acceleration", "Desativa imediatamente a aceleração no driver. O perfil salvo continua disponível e pode ser aplicado novamente depois." },
-            { "Left / Right Ratio", "Altera a sensibilidade para a esquerda em relação à direita. 1,00 mantém os dois lados iguais; 1,05 deixa o movimento para a esquerda aproximadamente 5% mais rápido." },
-            { "Up / Down Ratio", "Altera a sensibilidade para cima em relação à sensibilidade para baixo. 1,00 mantém as duas direções iguais; 1,05 deixa o movimento para cima aproximadamente 5% mais rápido." },
-            { "Angle Snapping (degrees)", "Endireita movimentos próximos dos eixos horizontal ou vertical. 0 desativa; 1–3 produz uma correção leve; valores altos corrigem fortemente o movimento e podem prejudicar a mira livre." }
-        };
 
         private const int WM_INPUT = 0x00FF;
         private const uint RID_INPUT = 0x10000003;
@@ -542,76 +129,6 @@ namespace RawAccelModern
             public ComboBox ProfileSelector;
         }
 
-        private static ThemePalette CreatePalette(string key, string name, string background, string chrome, string surface,
-            string card, string control, string chart, string border, string grid, string text, string subtext,
-            string muted, string accent, string accentHover, string accentSoft, string hover)
-        {
-            ThemePalette palette = new ThemePalette { Key = key, DisplayName = name };
-            palette.Colors["Background"] = ParseColor(background);
-            palette.Colors["Chrome"] = ParseColor(chrome);
-            palette.Colors["Surface"] = ParseColor(surface);
-            palette.Colors["Card"] = ParseColor(card);
-            palette.Colors["Control"] = ParseColor(control);
-            palette.Colors["Chart"] = ParseColor(chart);
-            palette.Colors["Border"] = ParseColor(border);
-            palette.Colors["Grid"] = ParseColor(grid);
-            palette.Colors["Text"] = ParseColor(text);
-            palette.Colors["Subtext"] = ParseColor(subtext);
-            palette.Colors["Muted"] = ParseColor(muted);
-            palette.Colors["Accent"] = ParseColor(accent);
-            palette.Colors["AccentHover"] = ParseColor(accentHover);
-            palette.Colors["AccentSoft"] = ParseColor(accentSoft);
-            palette.Colors["Hover"] = ParseColor(hover);
-            return palette;
-        }
-
-        private static Dictionary<string, ThemePalette> CreateThemePalettes()
-        {
-            Dictionary<string, ThemePalette> palettes = new Dictionary<string, ThemePalette>(StringComparer.OrdinalIgnoreCase);
-            palettes["dark-blue"] = CreatePalette("dark-blue", "Dark Blue", "#07111F", "#081321", "#0B1627", "#0E1A2C", "#111D31", "#0D182A", "#22334D", "#253752", "#E7EDF6", "#CBD5E5", "#93A2B8", "#1594FB", "#1DA2FF", "#112844", "#17304E");
-            palettes["dark"] = CreatePalette("dark", "Dark", "#0F1013", "#121318", "#15171B", "#191B20", "#22252B", "#14161A", "#30333A", "#343842", "#F0F2F5", "#C8CDD6", "#8E96A4", "#8D9AAF", "#AAB5C8", "#272B33", "#30343C");
-            palettes["light"] = CreatePalette("light", "Light", "#E9EEF5", "#FFFFFF", "#F3F6FA", "#FFFFFF", "#E8EDF4", "#F7F9FC", "#CAD3DF", "#D6DEE8", "#172033", "#35435A", "#66758A", "#1976D2", "#2196F3", "#D8EAFB", "#DCE8F7");
-            palettes["midnight"] = CreatePalette("midnight", "Midnight Purple", "#0C0915", "#100C1B", "#130E20", "#171126", "#211831", "#151022", "#35294D", "#3D3057", "#F0EAFB", "#D4C8E8", "#9A8CAD", "#9B7BFF", "#B49CFF", "#2D2047", "#332652");
-            palettes["emerald"] = CreatePalette("emerald", "Emerald", "#071511", "#091B16", "#0A1D17", "#0C211A", "#112B23", "#0D241D", "#214A3D", "#285649", "#E8F5F0", "#C7DED6", "#88A89D", "#27C98B", "#45DDA2", "#123D30", "#164737");
-            return palettes;
-        }
-
-        private static Dictionary<string, string> CreateOriginalThemeRoles()
-        {
-            Dictionary<string, string> roles = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            AddThemeAliases(roles, "Background", "#07111F");
-            AddThemeAliases(roles, "Chrome", "#081321");
-            AddThemeAliases(roles, "Surface", "#0B1627");
-            AddThemeAliases(roles, "Card", "#0E1A2C", "#101D31", "#0B1728", "#0C1728");
-            AddThemeAliases(roles, "Control", "#111D31");
-            AddThemeAliases(roles, "Chart", "#0D182A");
-            AddThemeAliases(roles, "Border", "#22334D", "#26364E", "#293A55", "#263A58", "#20334F", "#263751", "#31547B", "#6B4933");
-            AddThemeAliases(roles, "Grid", "#253752", "#1B2B42", "#263852");
-            AddThemeAliases(roles, "Text", "#E7EDF6", "#F5F8FC", "#DDE7F5", "#DCE6F4", "#DDE6F4", "#FFFFFF");
-            AddThemeAliases(roles, "Subtext", "#CBD5E5", "#B9C6D8", "#AAB7CA", "#A8B4C7");
-            AddThemeAliases(roles, "Muted", "#94A2B8", "#93A2B8", "#8FA0B8", "#8391A7", "#8291A8", "#718198", "#7C8CA3", "#8F9CB0");
-            AddThemeAliases(roles, "Accent", "#1594FB", "#0B8FF5");
-            AddThemeAliases(roles, "AccentHover", "#1DA2FF", "#9DCFFF", "#174C78");
-            AddThemeAliases(roles, "AccentSoft", "#112844", "#12538A", "#173B60");
-            AddThemeAliases(roles, "Hover", "#17304E");
-            return roles;
-        }
-
-        private static void AddThemeAliases(Dictionary<string, string> roles, string role, params string[] colors)
-        {
-            foreach (string color in colors) roles[NormalizeColor(ParseColor(color))] = role;
-        }
-
-        private static Color ParseColor(string value)
-        {
-            return (Color)ColorConverter.ConvertFromString(value);
-        }
-
-        private static string NormalizeColor(Color color)
-        {
-            return color.R.ToString("X2", CultureInfo.InvariantCulture) + color.G.ToString("X2", CultureInfo.InvariantCulture) + color.B.ToString("X2", CultureInfo.InvariantCulture);
-        }
-
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool RegisterRawInputDevices([In] RAWINPUTDEVICE[] devices, uint count, uint size);
 
@@ -629,6 +146,7 @@ namespace RawAccelModern
             InitializeTrayIcon();
             rootDirectory = FindRootDirectory();
             settingsPath = IOPath.Combine(rootDirectory, "settings.json");
+            driverClient = new DriverClient(rootDirectory, settingsPath, T);
             string exampleSettingsPath = IOPath.Combine(rootDirectory, "settings.example.json");
             if (!File.Exists(settingsPath) && File.Exists(exampleSettingsPath))
                 File.Copy(exampleSettingsPath, settingsPath);
@@ -682,38 +200,14 @@ namespace RawAccelModern
 
         private string T(string english)
         {
-            if (String.IsNullOrEmpty(english)) return english;
-            string trimmed = english.Trim();
-            string translated;
-            if (currentLanguage == "pt-BR")
-            {
-                if (PortugueseText.TryGetValue(trimmed, out translated))
-                    return english.Substring(0, english.IndexOf(trimmed, StringComparison.Ordinal)) + translated;
-                foreach (KeyValuePair<string, string> item in PortugueseText)
-                    if (trimmed.EndsWith(item.Key, StringComparison.Ordinal))
-                        return english.Substring(0, english.Length - item.Key.Length) + item.Value;
-            }
-            else
-            {
-                foreach (KeyValuePair<string, string> item in PortugueseText)
-                {
-                    if (trimmed == item.Value)
-                        return english.Substring(0, english.IndexOf(trimmed, StringComparison.Ordinal)) + item.Key;
-                    if (trimmed.EndsWith(item.Value, StringComparison.Ordinal))
-                        return english.Substring(0, english.Length - item.Value.Length) + item.Key;
-                }
-            }
-            return english;
+            return Localization.Translate(english, currentLanguage);
         }
 
         private void HelpInfo_Click(object sender, RoutedEventArgs e)
         {
             Button button = sender as Button;
             string key = button == null ? String.Empty : Convert.ToString(button.Tag);
-            string message;
-            Dictionary<string, string> catalog = currentLanguage == "pt-BR" ? HelpTextPortuguese : HelpTextEnglish;
-            if (String.IsNullOrEmpty(key) || !catalog.TryGetValue(key, out message))
-                message = currentLanguage == "pt-BR" ? "Nenhuma explicação está disponível para esta função." : "No explanation is available for this function.";
+            string message = Localization.GetHelpText(key, currentLanguage);
             string title = (currentLanguage == "pt-BR" ? "Sobre " : "About ") + T(key);
             MessageBox.Show(this, message, title, MessageBoxButton.OK, MessageBoxImage.Information);
         }
@@ -756,10 +250,7 @@ namespace RawAccelModern
 
         private Color ThemeColor(string role)
         {
-            ThemePalette palette;
-            if (!ThemePalettes.TryGetValue(currentTheme, out palette)) palette = ThemePalettes["dark-blue"];
-            Color color;
-            return palette.Colors.TryGetValue(role, out color) ? color : Colors.Transparent;
+            return ThemeManager.GetColor(currentTheme, role);
         }
 
         private void SetThemeResource(string key, string role)
@@ -767,27 +258,11 @@ namespace RawAccelModern
             Resources[key] = new SolidColorBrush(ThemeColor(role));
         }
 
-        private string ResolveThemeRole(Color color)
-        {
-            ThemePalette active;
-            if (ThemePalettes.TryGetValue(currentTheme, out active))
-            {
-                foreach (KeyValuePair<string, Color> entry in active.Colors)
-                    if (entry.Value.R == color.R && entry.Value.G == color.G && entry.Value.B == color.B) return entry.Key;
-            }
-            string role;
-            if (OriginalThemeRoles.TryGetValue(NormalizeColor(color), out role)) return role;
-            foreach (ThemePalette palette in ThemePalettes.Values)
-                foreach (KeyValuePair<string, Color> entry in palette.Colors)
-                    if (entry.Value.R == color.R && entry.Value.G == color.G && entry.Value.B == color.B) return entry.Key;
-            return null;
-        }
-
         private Brush ConvertThemeBrush(Brush brush)
         {
             SolidColorBrush solid = brush as SolidColorBrush;
             if (solid == null) return brush;
-            string role = ResolveThemeRole(solid.Color);
+            string role = ThemeManager.ResolveThemeRole(currentTheme, solid.Color);
             if (String.IsNullOrEmpty(role)) return brush;
             Color target = ThemeColor(role);
             target.A = solid.Color.A;
@@ -820,8 +295,7 @@ namespace RawAccelModern
 
         private void ApplyTheme(string themeKey, bool savePreference)
         {
-            if (!ThemePalettes.ContainsKey(themeKey)) themeKey = "dark-blue";
-            currentTheme = themeKey;
+            currentTheme = ThemeManager.ResolveThemeKey(themeKey);
             SetThemeResource("BackgroundBrush", "Background");
             SetThemeResource("SurfaceBrush", "Surface");
             SetThemeResource("CardBrush", "Card");
@@ -855,8 +329,7 @@ namespace RawAccelModern
         private void UpdateThemeSelection()
         {
             if (CurrentThemeText == null) return;
-            ThemePalette palette;
-            if (!ThemePalettes.TryGetValue(currentTheme, out palette)) palette = ThemePalettes["dark-blue"];
+            ThemePalette palette = ThemeManager.GetPalette(currentTheme);
             CurrentThemeText.Text = (currentLanguage == "pt-BR" ? "Tema atual: " : "Current theme: ") + T(palette.DisplayName);
             Button[] buttons = { DarkBlueThemeButton, DarkThemeButton, LightThemeButton, MidnightThemeButton, EmeraldThemeButton };
             foreach (Button button in buttons)
@@ -897,7 +370,9 @@ namespace RawAccelModern
             ComboBoxItem item = LanguageBox.SelectedItem as ComboBoxItem;
             if (item == null) return;
             string language = Convert.ToString(item.Tag);
-            if (String.IsNullOrEmpty(language) || language == currentLanguage) return;
+            if (String.IsNullOrEmpty(language)) return;
+            language = Localization.NormalizeLanguage(language);
+            if (language == currentLanguage) return;
             currentLanguage = language;
             SaveReimaginedPreferences();
             ApplyLanguage();
@@ -1138,7 +613,7 @@ namespace RawAccelModern
                 if (!String.Equals(document.Value<string>("version"), version, StringComparison.OrdinalIgnoreCase)) return false;
                 JObject localizedNotes = document["notes"] as JObject;
                 if (localizedNotes == null) return false;
-                JArray selectedNotes = localizedNotes[currentLanguage == "pt-BR" ? "pt-BR" : "en"] as JArray;
+                JArray selectedNotes = localizedNotes[Localization.NormalizeLanguage(currentLanguage)] as JArray;
                 if (selectedNotes == null || selectedNotes.Count == 0) return false;
                 releaseNotes = String.Join("\n", selectedNotes.Values<string>()
                     .Where(note => !String.IsNullOrWhiteSpace(note))
@@ -1309,7 +784,7 @@ namespace RawAccelModern
             try
             {
                 if (trayIcon != null) trayIcon.Text = currentLanguage == "pt-BR" ? "Raw Accel - desativando..." : "Raw Accel - disabling...";
-                DriverConfig.Deactivate();
+                DriverClient.Deactivate();
                 allowApplicationExit = true;
                 if (trayIcon != null) trayIcon.Visible = false;
                 Close();
@@ -1468,9 +943,10 @@ namespace RawAccelModern
                 ? JObject.Parse(File.ReadAllText(reimaginedPath))
                 : new JObject();
             JToken language = reimagined["Language"] ?? gui["Language"];
-            if (language != null && language.ToString() == "pt-BR") currentLanguage = "pt-BR";
+            if (Localization.NormalizeLanguage(language == null ? null : language.ToString()) == Localization.PortugueseLanguage)
+                currentLanguage = Localization.PortugueseLanguage;
             JToken theme = reimagined["Theme"] ?? gui["Theme"];
-            if (theme != null && ThemePalettes.ContainsKey(theme.ToString())) currentTheme = theme.ToString();
+            if (theme != null && ThemeManager.IsKnownTheme(theme.ToString())) currentTheme = theme.ToString();
             JToken autoUpdates = reimagined["AutoCheckUpdates"] ?? gui["AutoCheckUpdates"];
             if (autoUpdates != null && autoUpdates.Type == JTokenType.Boolean) autoCheckUpdates = autoUpdates.Value<bool>();
             double savedChartRange;
@@ -1612,20 +1088,7 @@ namespace RawAccelModern
                 ProfileBox == null || ProfileBox.SelectedItem == null) return;
 
             string selectedProfile = ProfileBox.SelectedItem.ToString();
-            List<Tuple<string, string>> associations = new List<Tuple<string, string>>();
-            JArray devices = settings["devices"] as JArray;
-            if (devices != null)
-            {
-                foreach (JObject device in devices.OfType<JObject>())
-                {
-                    string assignedProfile = device["profile"] == null ? String.Empty : device["profile"].ToString();
-                    if (String.IsNullOrWhiteSpace(assignedProfile)) continue;
-                    string deviceName = device["name"] == null ? String.Empty : device["name"].ToString();
-                    if (String.IsNullOrWhiteSpace(deviceName))
-                        deviceName = device["id"] == null ? "Mouse" : device["id"].ToString();
-                    associations.Add(Tuple.Create(deviceName, assignedProfile));
-                }
-            }
+            List<Tuple<string, string>> associations = ProfileService.GetNamedDeviceAssociations(settings);
 
             List<string> controlledDevices = associations
                 .Where(item => String.Equals(item.Item2, selectedProfile, StringComparison.OrdinalIgnoreCase))
@@ -2266,11 +1729,10 @@ namespace RawAccelModern
         private List<DetectedMouseDevice> EnumerateMouseDevices()
         {
             List<DetectedMouseDevice> result = new List<DetectedMouseDevice>();
-            IList<MultiHandleDevice> originalDevices = MultiHandleDevice.GetList();
-            foreach (MultiHandleDevice originalDevice in originalDevices)
+            foreach (var originalDevice in DriverClient.GetDevices())
             {
                 if (originalDevice == null || String.IsNullOrWhiteSpace(originalDevice.id)) continue;
-                JObject configured = FindDeviceSettings(settings, originalDevice.id);
+                JObject configured = ProfileService.FindDeviceSettings(settings, originalDevice.id);
                 result.Add(new DetectedMouseDevice
                 {
                     DevicePath = originalDevice.id.Trim(),
@@ -2282,14 +1744,6 @@ namespace RawAccelModern
                 });
             }
             return result.OrderBy(device => device.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
-        }
-
-        private static JObject FindDeviceSettings(JObject source, string id)
-        {
-            JArray configuredDevices = source == null ? null : source["devices"] as JArray;
-            if (configuredDevices == null || String.IsNullOrWhiteSpace(id)) return null;
-            return configuredDevices.OfType<JObject>().FirstOrDefault(item =>
-                item["id"] != null && String.Equals(item["id"].ToString(), id, StringComparison.OrdinalIgnoreCase));
         }
 
         private static string ExtractHardwareId(string devicePath)
@@ -2509,60 +1963,16 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
-                JArray configuredDevices = edited["devices"] as JArray;
-                if (configuredDevices == null)
+                if (!ProfileService.SetDeviceAssociation(edited, device.DevicePath, device.DisplayName, profileName, removeAssociation))
                 {
-                    configuredDevices = new JArray();
-                    edited["devices"] = configuredDevices;
+                    settings = edited;
+                    RefreshConnectedDevices();
+                    SetAdvancedDriverStatus("Device returned to default settings", true);
+                    return;
                 }
-
-                List<JObject> matches = configuredDevices.OfType<JObject>().Where(item =>
-                    item["id"] != null && String.Equals(item["id"].ToString(), device.DevicePath, StringComparison.OrdinalIgnoreCase)).ToList();
-
-                if (removeAssociation)
-                {
-                    foreach (JObject match in matches) match.Remove();
-                    if (matches.Count == 0)
-                    {
-                        settings = edited;
-                        RefreshConnectedDevices();
-                        SetAdvancedDriverStatus("Device returned to default settings", true);
-                        return;
-                    }
-                }
-                else
-                {
-                    JArray profiles = edited["profiles"] as JArray;
-                    bool profileExists = profiles != null && profiles.OfType<JObject>().Any(profile =>
-                        profile["name"] != null && String.Equals(profile["name"].ToString(), profileName, StringComparison.Ordinal));
-                    if (!profileExists) throw new InvalidDataException(T("The selected profile was not found."));
-
-                    JObject association = matches.FirstOrDefault();
-                    if (association == null)
-                    {
-                        JObject defaultConfig = edited["defaultDeviceConfig"] as JObject;
-                        if (defaultConfig == null) throw new InvalidDataException(T("defaultDeviceConfig was not found."));
-                        association = new JObject();
-                        association["config"] = defaultConfig.DeepClone();
-                        configuredDevices.Add(association);
-                    }
-                    association["name"] = device.DisplayName;
-                    association["profile"] = profileName;
-                    association["id"] = device.DevicePath;
-                    if (!(association["config"] is JObject))
-                    {
-                        JObject defaultConfig = edited["defaultDeviceConfig"] as JObject;
-                        if (defaultConfig == null) throw new InvalidDataException(T("defaultDeviceConfig was not found."));
-                        association["config"] = defaultConfig.DeepClone();
-                    }
-                    foreach (JObject duplicate in matches.Skip(1)) duplicate.Remove();
-                }
-
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -2570,8 +1980,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
                 RefreshConnectedDevices();
@@ -2587,7 +1997,7 @@ namespace RawAccelModern
                 RefreshConnectedDevices();
                 UpdateProfileAssignmentNotice();
                 SetAdvancedDriverStatus("Device association was not applied", false);
-                MessageBox.Show(this, ex.Message, T("Device Association"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ProfileErrorMessage(ex), T("Device Association"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -2631,59 +2041,19 @@ namespace RawAccelModern
             return (int)Math.Round(value);
         }
 
-        private int RunSettingsWriterCore()
+        private string WriterBusyMessage
         {
-            ProcessStartInfo start = new ProcessStartInfo();
-            start.FileName = IOPath.Combine(rootDirectory, "writer.exe");
-            start.Arguments = "\"" + settingsPath + "\"";
-            start.WorkingDirectory = rootDirectory;
-            start.UseShellExecute = false;
-            start.CreateNoWindow = true;
-            using (Process process = Process.Start(start))
+            get
             {
-                if (process == null) throw new InvalidOperationException(T("Could not start writer.exe."));
-                if (!process.WaitForExit(7000))
-                {
-                    // Do not leave an orphan writer.exe behind when the driver stops responding.
-                    try
-                    {
-                        if (!process.HasExited)
-                        {
-                            process.Kill();
-                            process.WaitForExit(1000);
-                        }
-                    }
-                    catch
-                    {
-                        // Best effort: the process may have exited in the meantime or be inaccessible.
-                    }
-                    throw new TimeoutException(T("The driver did not respond within the expected time."));
-                }
-                return process.ExitCode;
-            }
-        }
-
-        private void EnsureNoDriverOperationInProgress()
-        {
-            if (writerOperationInProgress)
-                throw new InvalidOperationException(currentLanguage == "pt-BR"
+                return IsPortugueseLanguage
                     ? "Uma operação do driver já está em andamento. Aguarde a conclusão."
-                    : "A driver operation is already in progress. Please wait for it to finish.");
+                    : "A driver operation is already in progress. Please wait for it to finish.";
+            }
         }
 
-        private async Task<int> RunSettingsWriter()
+        private string ProfileErrorMessage(Exception error)
         {
-            EnsureNoDriverOperationInProgress();
-            writerOperationInProgress = true;
-            try
-            {
-                // writer.exe can take several seconds to answer; keep the UI thread free while it runs.
-                return await Task.Run(() => RunSettingsWriterCore());
-            }
-            finally
-            {
-                writerOperationInProgress = false;
-            }
+            return error is ProfileRuleException ? T(error.Message) : error.Message;
         }
 
         private void SetAdvancedDriverStatus(string text, bool success)
@@ -2710,50 +2080,27 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 if (String.IsNullOrWhiteSpace(previousProfile))
                     throw new InvalidDataException(T("The selected profile was not found."));
 
-                string newName = ValidateNewProfileName(NewProfileNameBox.Text);
+                string newName = ProfileService.NormalizeName(NewProfileNameBox.Text);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
-                JArray profiles = edited["profiles"] as JArray;
-                int index = ProfileBox.SelectedIndex;
-                if (profiles == null || index < 0 || index >= profiles.Count)
-                    throw new InvalidDataException(T("The selected profile was not found."));
+                string oldName;
+                int associationCount = ProfileService.RenameProfile(edited, ProfileBox.SelectedIndex, newName, out oldName);
 
-                JObject selectedProfile = profiles[index] as JObject;
-                if (selectedProfile == null || selectedProfile["name"] == null)
-                    throw new InvalidDataException(T("The selected profile was not found."));
-                string oldName = selectedProfile["name"].ToString();
-                if (String.Equals(oldName, newName, StringComparison.Ordinal))
-                    throw new InvalidDataException(T("A profile with this name already exists."));
-                if (profiles.OfType<JObject>().Where((profile, profileIndex) => profileIndex != index).Any(profile =>
-                    profile["name"] != null && String.Equals(profile["name"].ToString(), newName, StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidDataException(T("A profile with this name already exists."));
-
-                JArray devices = edited["devices"] as JArray;
-                List<JObject> associatedDevices = devices == null
-                    ? new List<JObject>()
-                    : devices.OfType<JObject>().Where(device => device["profile"] != null &&
-                        String.Equals(device["profile"].ToString(), oldName, StringComparison.Ordinal)).ToList();
-
-                string associationNote = associatedDevices.Count == 0
+                string associationNote = associationCount == 0
                     ? String.Empty
                     : (currentLanguage == "pt-BR"
-                        ? "\n\n" + associatedDevices.Count + " associação(ões) de dispositivo também será(ão) atualizada(s)."
-                        : "\n\n" + associatedDevices.Count + " device association(s) will also be updated.");
+                        ? "\n\n" + associationCount + " associação(ões) de dispositivo também será(ão) atualizada(s)."
+                        : "\n\n" + associationCount + " device association(s) will also be updated.");
                 string confirmation = currentLanguage == "pt-BR"
                     ? "Renomear o perfil \"" + oldName + "\" para \"" + newName + "\"?" + associationNote
                     : "Rename profile \"" + oldName + "\" to \"" + newName + "\"?" + associationNote;
                 if (MessageBox.Show(this, confirmation, T("Profile Management"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                     return;
 
-                selectedProfile["name"] = newName;
-                foreach (JObject device in associatedDevices) device["profile"] = newName;
-
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -2761,8 +2108,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe returned code " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe returned code {0}.");
 
                 NewProfileNameBox.Clear();
                 LoadSettings(newName);
@@ -2777,13 +2124,13 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath))
                 {
                     File.Copy(backupPath, settingsPath, true);
-                    try { RunSettingsWriterCore(); } catch { }
+                    try { driverClient.WriteSettings(); } catch { }
                 }
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 LoadAdvancedSettings();
                 RefreshConnectedDevices();
                 SetAdvancedDriverStatus("Profile operation failed", false);
-                MessageBox.Show(this, ex.Message, T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ProfileErrorMessage(ex), T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -2793,46 +2140,23 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
-                JArray profiles = edited["profiles"] as JArray;
-                int index = ProfileBox.SelectedIndex;
-                if (profiles == null || index < 0 || index >= profiles.Count)
-                    throw new InvalidDataException(T("The selected profile was not found."));
-                if (profiles.Count <= 1) throw new InvalidDataException(T("The last profile cannot be deleted."));
-
-                JObject selectedProfile = profiles[index] as JObject;
-                string deletedName = selectedProfile == null || selectedProfile["name"] == null ? null : selectedProfile["name"].ToString();
                 string replacementName = ReplacementProfileBox.SelectedItem == null ? null : ReplacementProfileBox.SelectedItem.ToString();
-                if (String.IsNullOrWhiteSpace(deletedName)) throw new InvalidDataException(T("The selected profile was not found."));
-                if (String.IsNullOrWhiteSpace(replacementName) || String.Equals(deletedName, replacementName, StringComparison.Ordinal))
-                    throw new InvalidDataException(T("Select a replacement profile before deleting."));
-                bool replacementExists = profiles.OfType<JObject>().Any(profile => profile["name"] != null &&
-                    String.Equals(profile["name"].ToString(), replacementName, StringComparison.Ordinal));
-                if (!replacementExists) throw new InvalidDataException(T("Select a replacement profile before deleting."));
-
-                JArray devices = edited["devices"] as JArray;
-                List<JObject> associatedDevices = devices == null
-                    ? new List<JObject>()
-                    : devices.OfType<JObject>().Where(device => device["profile"] != null &&
-                        String.Equals(device["profile"].ToString(), deletedName, StringComparison.Ordinal)).ToList();
-                string associationNote = associatedDevices.Count == 0
+                string deletedName;
+                int associationCount = ProfileService.DeleteProfile(edited, ProfileBox.SelectedIndex, replacementName, out deletedName);
+                string associationNote = associationCount == 0
                     ? String.Empty
                     : (currentLanguage == "pt-BR"
-                        ? "\n\n" + associatedDevices.Count + " associação(ões) de dispositivo será(ão) movida(s) para \"" + replacementName + "\"."
-                        : "\n\n" + associatedDevices.Count + " device association(s) will be moved to \"" + replacementName + "\".");
+                        ? "\n\n" + associationCount + " associação(ões) de dispositivo será(ão) movida(s) para \"" + replacementName + "\"."
+                        : "\n\n" + associationCount + " device association(s) will be moved to \"" + replacementName + "\".");
                 string confirmation = currentLanguage == "pt-BR"
                     ? "Excluir permanentemente o perfil \"" + deletedName + "\"?\n\nPerfil substituto: \"" + replacementName + "\"." + associationNote
                     : "Permanently delete profile \"" + deletedName + "\"?\n\nReplacement profile: \"" + replacementName + "\"." + associationNote;
                 if (MessageBox.Show(this, confirmation, T("Profile Management"), MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes)
                     return;
 
-                foreach (JObject device in associatedDevices) device["profile"] = replacementName;
-                selectedProfile.Remove();
-
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -2840,8 +2164,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe returned code " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe returned code {0}.");
 
                 NewProfileNameBox.Clear();
                 LoadSettings(replacementName);
@@ -2856,13 +2180,13 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath))
                 {
                     File.Copy(backupPath, settingsPath, true);
-                    try { RunSettingsWriterCore(); } catch { }
+                    try { driverClient.WriteSettings(); } catch { }
                 }
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 LoadAdvancedSettings();
                 RefreshConnectedDevices();
                 SetAdvancedDriverStatus("Profile operation failed", false);
-                MessageBox.Show(this, ex.Message, T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ProfileErrorMessage(ex), T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -2886,7 +2210,7 @@ namespace RawAccelModern
                     DefaultExt = ".rawaccel-profile.json",
                     AddExtension = true,
                     OverwritePrompt = true,
-                    FileName = MakeSafeFileName(profileName) + ".rawaccel-profile.json"
+                    FileName = ProfileService.MakeSafeFileName(profileName) + ".rawaccel-profile.json"
                 };
                 if (dialog.ShowDialog(this) != true) return;
 
@@ -2916,7 +2240,7 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 OpenFileDialog dialog = new OpenFileDialog
                 {
                     Title = T("Import Profile"),
@@ -2931,39 +2255,12 @@ namespace RawAccelModern
                     throw new InvalidDataException(T("Unsupported profile file."));
 
                 JObject importedFile = JObject.Parse(File.ReadAllText(dialog.FileName));
-                int formatVersion;
-                if (importedFile["format"] == null || importedFile["format"].ToString() != "RawAccelReimagined.Profile" ||
-                    importedFile["formatVersion"] == null || !Int32.TryParse(importedFile["formatVersion"].ToString(), out formatVersion) || formatVersion != 1)
-                    throw new InvalidDataException(T("Unsupported profile file."));
-                JObject importedProfile = importedFile["profile"] as JObject;
-                if (importedProfile == null || importedProfile["name"] == null)
-                    throw new InvalidDataException(T("The imported profile is missing or invalid."));
-
+                JObject importedProfile = ProfileService.ReadImportedProfile(importedFile);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
-                JArray profiles = edited["profiles"] as JArray;
-                if (profiles == null || profiles.Count == 0)
-                    throw new InvalidDataException(T("No profiles were found in settings.json."));
-                string originalName = ValidateNewProfileName(importedProfile["name"].ToString());
-                bool duplicateName = profiles.OfType<JObject>().Any(profile => profile["name"] != null &&
-                    String.Equals(profile["name"].ToString(), originalName, StringComparison.OrdinalIgnoreCase));
-                string targetName = originalName;
-                if (duplicateName)
-                {
-                    if (String.IsNullOrWhiteSpace(NewProfileNameBox.Text))
-                        throw new InvalidDataException(T("This profile name already exists. Enter a different name in New profile name and import again."));
-                    targetName = ValidateNewProfileName(NewProfileNameBox.Text);
-                    if (profiles.OfType<JObject>().Any(profile => profile["name"] != null &&
-                        String.Equals(profile["name"].ToString(), targetName, StringComparison.OrdinalIgnoreCase)))
-                        throw new InvalidDataException(T("A profile with this name already exists."));
-                }
+                string originalName;
+                string targetName = ProfileService.ImportProfile(edited, importedProfile, NewProfileNameBox.Text, out originalName);
 
-                JObject profileToAdd = (JObject)importedProfile.DeepClone();
-                profileToAdd["name"] = targetName;
-                profiles.Add(profileToAdd);
-
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string sourceVersion = importedFile["rawAccelVersion"] == null ? "unknown" : importedFile["rawAccelVersion"].ToString();
                 string renameNote = String.Equals(originalName, targetName, StringComparison.Ordinal)
@@ -2981,8 +2278,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe returned code " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe returned code {0}.");
 
                 NewProfileNameBox.Clear();
                 LoadSettings(targetName);
@@ -2997,22 +2294,14 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath))
                 {
                     File.Copy(backupPath, settingsPath, true);
-                    try { RunSettingsWriterCore(); } catch { }
+                    try { driverClient.WriteSettings(); } catch { }
                 }
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 LoadAdvancedSettings();
                 RefreshConnectedDevices();
                 SetAdvancedDriverStatus("Profile import failed", false);
-                MessageBox.Show(this, ex.Message, T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ProfileErrorMessage(ex), T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
-        }
-
-        private static string MakeSafeFileName(string value)
-        {
-            string safe = String.IsNullOrWhiteSpace(value) ? "profile" : value.Trim();
-            foreach (char invalid in IOPath.GetInvalidFileNameChars()) safe = safe.Replace(invalid, '-');
-            safe = safe.Trim(' ', '.');
-            return safe.Length == 0 ? "profile" : safe;
         }
 
         private async void CreateOrDuplicateProfile(bool duplicateSelected)
@@ -3021,36 +2310,13 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                EnsureNoDriverOperationInProgress();
-                string newName = ValidateNewProfileName(NewProfileNameBox.Text);
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                string newName = ProfileService.NormalizeName(NewProfileNameBox.Text);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
-                JArray profiles = edited["profiles"] as JArray;
-                if (profiles == null || profiles.Count == 0) throw new InvalidDataException(T("No profiles were found in settings.json."));
-                if (profiles.OfType<JObject>().Any(profile => profile["name"] != null && String.Equals(profile["name"].ToString(), newName, StringComparison.OrdinalIgnoreCase)))
-                    throw new InvalidDataException(T("A profile with this name already exists."));
+                int? sourceIndex = duplicateSelected ? Math.Max(0, ProfileBox.SelectedIndex) : (int?)null;
+                ProfileService.CreateProfile(edited, newName, sourceIndex, DriverClient.GetDefaultSettings);
 
-                JObject newProfile;
-                if (duplicateSelected)
-                {
-                    int index = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
-                    if (index < 0 || index >= profiles.Count) throw new InvalidDataException(T("The selected profile was not found."));
-                    newProfile = (JObject)profiles[index].DeepClone();
-                }
-                else
-                {
-                    DriverConfig cleanConfig = DriverConfig.GetDefault();
-                    JObject cleanJson = cleanConfig == null ? null : cleanConfig.ToJObject();
-                    JArray cleanProfiles = cleanJson == null ? null : cleanJson["profiles"] as JArray;
-                    if (cleanProfiles == null || cleanProfiles.Count == 0)
-                        throw new InvalidDataException(T("The original engine rejected the configuration."));
-                    newProfile = (JObject)cleanProfiles[0].DeepClone();
-                }
-                newProfile["name"] = newName;
-                profiles.Add(newProfile);
-
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -3058,8 +2324,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
 
                 NewProfileNameBox.Clear();
                 LoadSettings(newName);
@@ -3074,17 +2340,8 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath)) File.Copy(backupPath, settingsPath, true);
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 SetAdvancedDriverStatus("Profile operation failed", false);
-                MessageBox.Show(this, ex.Message, T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ProfileErrorMessage(ex), T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
-        }
-
-        private string ValidateNewProfileName(string value)
-        {
-            string name = (value ?? String.Empty).Trim();
-            if (name.Length == 0) throw new InvalidDataException(T("Profile name is required."));
-            if (name.Length > 48 || name.Any(character => Char.IsControl(character)) || name.IndexOfAny(new[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' }) >= 0)
-                throw new InvalidDataException(T("Profile name contains invalid characters."));
-            return name;
         }
 
         private async void ApplyDeviceSettings_Click(object sender, RoutedEventArgs e)
@@ -3092,7 +2349,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 int dpi = ReadWholeNumber(DeviceDpiBox, "Mouse DPI");
                 int pollingRate = ReadWholeNumber(DevicePollRateBox, "Polling Rate");
                 if (dpi < 0 || (dpi > 0 && dpi < 50) || dpi > 100000)
@@ -3110,9 +2367,7 @@ namespace RawAccelModern
                 device["DPI (normalizes input speed unit: counts/ms -> in/s)"] = dpi;
                 device["Polling rate Hz (keep at 0 for automatic adjustment)"] = pollingRate;
 
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -3120,8 +2375,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
                 LoadAdvancedSettings();
@@ -3149,7 +2404,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 double inputSmoothing = ReadNumber(InputSmoothingBox, "Input Smoothing (ms)");
                 double sensitivitySmoothing = ReadNumber(SensitivitySmoothingBox, "Sensitivity Smoothing (ms)");
                 double outputSmoothing = ReadNumber(OutputSmoothingBox, "Output Smoothing (ms)");
@@ -3176,9 +2431,7 @@ namespace RawAccelModern
                 speedCalculation["Time in ms after which an output is weighted at half its original value."] = outputSmoothing;
                 profile["Input Speed Cap"] = inputSpeedCap;
 
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -3186,8 +2439,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
                 LoadAdvancedSettings();
@@ -3215,7 +2468,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 double leftRightRatio = ReadNumber(AxisLeftRightBox, "Left / Right Ratio");
                 double upDownRatio = ReadNumber(AxisUpDownBox, "Up / Down Ratio");
                 double angleSnapping = ReadNumber(AxisSnapBox, "Angle Snapping (degrees)");
@@ -3237,9 +2490,7 @@ namespace RawAccelModern
                 profile["U/D output DPI ratio (up sens multiplier)"] = upDownRatio;
                 profile["Degrees of angle snapping"] = angleSnapping;
 
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The original engine rejected the configuration.") + " " + (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
 
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
@@ -3247,8 +2498,8 @@ namespace RawAccelModern
                 File.Copy(settingsPath, backupPath, false);
                 SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
                 SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
                 LoadProfile(index);
@@ -3278,9 +2529,8 @@ namespace RawAccelModern
         {
             try
             {
-                DriverConfig active = DriverConfig.GetActive();
-                int profiles = active == null || active.profiles == null ? 0 : active.profiles.Count;
-                SetAdvancedDriverStatus(profiles > 0 ? "Connected — acceleration active" : "Connected — acceleration disabled", true);
+                bool active = DriverClient.HasActiveProfiles();
+                SetAdvancedDriverStatus(active ? "Connected — acceleration active" : "Connected — acceleration disabled", true);
             }
             catch (Exception ex)
             {
@@ -3293,9 +2543,9 @@ namespace RawAccelModern
         {
             try
             {
-                EnsureNoDriverOperationInProgress();
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
                 SetAdvancedDriverStatus("Connected — saved configuration reapplied", true);
                 DriverStatus.Text = T("Active");
                 DriverStatus.Foreground = new SolidColorBrush(Color.FromRgb(32, 197, 107));
@@ -3311,7 +2561,7 @@ namespace RawAccelModern
         {
             try
             {
-                DriverConfig.Deactivate();
+                DriverClient.Deactivate();
                 SetAdvancedDriverStatus("Connected — acceleration disabled", true);
                 DriverStatus.Text = T("Disabled");
                 DriverStatus.Foreground = new SolidColorBrush(Color.FromRgb(255, 188, 82));
@@ -3389,7 +2639,7 @@ namespace RawAccelModern
         {
             try
             {
-                EnsureNoDriverOperationInProgress();
+                driverClient.EnsureWriterIdle(WriterBusyMessage);
                 bool applyingLut = String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase);
                 if (applyingLut && !TryUseTypedLutPoints(false))
                     throw new InvalidDataException(T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order."));
@@ -3399,10 +2649,7 @@ namespace RawAccelModern
                 int appliedLutSelection = selectedLutPointIndex;
                 int appliedProfileIndex = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
                 JObject edited = CreateEditedSettings();
-                Tuple<DriverConfig, string> validation = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (validation == null || validation.Item1 == null)
-                    throw new InvalidDataException(T("The configuration was rejected by the original Raw Accel engine.") + " " +
-                        (validation == null ? String.Empty : validation.Item2));
+                DriverClient.ValidateSettings(edited, T("The configuration was rejected by the original Raw Accel engine."));
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
                 string backupPath = IOPath.Combine(backupDirectory, "settings-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json");
@@ -3412,11 +2659,10 @@ namespace RawAccelModern
                 if (applyingLut)
                     VerifySavedLutPoints(settingsPath, appliedProfileIndex, appliedLutPoints);
 
-                int exitCode = await RunSettingsWriter();
-                if (exitCode != 0)
-                    throw new InvalidOperationException(currentLanguage == "pt-BR"
-                        ? "writer.exe retornou o código " + exitCode + "."
-                        : "writer.exe returned code " + exitCode + ".");
+                int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
+                DriverClient.CheckWriterExitCode(exitCode, IsPortugueseLanguage
+                    ? "writer.exe retornou o código {0}."
+                    : "writer.exe returned code {0}.");
 
                 string selectedName = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
                 LoadSettings(selectedName);
@@ -3479,8 +2725,7 @@ namespace RawAccelModern
             try
             {
                 int index = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
-                DriverConfig defaultConfig = DriverConfig.GetDefault();
-                JObject defaultJson = defaultConfig == null ? null : defaultConfig.ToJObject();
+                JObject defaultJson = DriverClient.GetDefaultSettings();
                 JArray defaultProfiles = defaultJson == null ? null : defaultJson["profiles"] as JArray;
                 JArray currentProfiles = settings == null ? null : settings["profiles"] as JArray;
                 if (defaultProfiles == null || defaultProfiles.Count == 0 || currentProfiles == null || index >= currentProfiles.Count)
@@ -4255,22 +3500,8 @@ namespace RawAccelModern
             try
             {
                 JObject edited = CreateEditedSettings();
-                Tuple<DriverConfig, string> conversion = DriverConfig.Convert(edited.ToString(Formatting.None));
-                if (conversion == null || conversion.Item1 == null) throw new InvalidDataException(conversion == null ? "Driver conversion failed" : conversion.Item2);
                 int index = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
-                Profile profile = conversion.Item1.profiles[index];
-                using (ManagedAccel baseAccel = new ManagedAccel(profile))
-                {
-                    for (int i = 0; i <= 100; i++)
-                    {
-                        double speed = Math.Max(0.01, maximumInputSpeed * i / 100.0);
-                        using (ManagedAccel sample = baseAccel.CreateStatelessCopy())
-                        {
-                            Tuple<double, double> output = sample.Accelerate(1000, 0, 1.0, 1000.0 / speed);
-                            values.Add(Math.Max(0, output.Item1 / 1000.0));
-                        }
-                    }
-                }
+                DriverClient.SampleCurve(edited, index, maximumInputSpeed, values);
             }
             catch
             {

@@ -19,8 +19,12 @@ namespace RawAccelReimagined.Tests
 
             RunGroup("SettingsStore", SettingsStoreTests.Run);
             RunGroup("CurveMath", CurveMathTests.Run);
+            RunGroup("Localization", LocalizationTests.Run);
+            RunGroup("ProfileService", ProfileServiceTests.Run);
             RunGroup("UpdateService", UpdateServiceTests.Run);
             RunGroup("WindowsCommandLine", WindowsCommandLineTests.Run);
+            RunGroup("ThemeManager", ThemeManagerTests.Run);
+            RunGroup("UpdaterTarget", UpdaterTargetTests.Run);
 
             Console.WriteLine();
             Console.WriteLine("Total: " + (Test.Passed + Test.Failed) + "  Passed: " + Test.Passed + "  Failed: " + Test.Failed);

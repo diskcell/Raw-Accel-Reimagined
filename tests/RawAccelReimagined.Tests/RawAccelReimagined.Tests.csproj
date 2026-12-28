@@ -16,6 +16,8 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="PresentationCore" />
+    <Reference Include="WindowsBase" />
     <Reference Include="Newtonsoft.Json">
       <HintPath>..\..\Newtonsoft.Json.dll</HintPath>
       <Private>True</Private>
@@ -29,18 +31,34 @@
     <Compile Include="..\..\modern-ui\CurveMath.cs">
       <Link>Production\CurveMath.cs</Link>
     </Compile>
+    <Compile Include="..\..\modern-ui\Localization.cs">
+      <Link>Production\Localization.cs</Link>
+    </Compile>
+    <Compile Include="..\..\modern-ui\ProfileService.cs">
+      <Link>Production\ProfileService.cs</Link>
+    </Compile>
     <Compile Include="..\..\modern-ui\UpdateService.cs">
       <Link>Production\UpdateService.cs</Link>
     </Compile>
     <Compile Include="..\..\modern-ui\WindowsCommandLine.cs">
       <Link>Production\WindowsCommandLine.cs</Link>
     </Compile>
+    <Compile Include="..\..\modern-ui\ThemeManager.cs">
+      <Link>Production\ThemeManager.cs</Link>
+    </Compile>
+    <Compile Include="..\..\updater\UpdaterTarget.cs">
+      <Link>Production\UpdaterTarget.cs</Link>
+    </Compile>
     <Compile Include="TestFramework.cs" />
     <Compile Include="Program.cs" />
     <Compile Include="SettingsStoreTests.cs" />
     <Compile Include="CurveMathTests.cs" />
+    <Compile Include="LocalizationTests.cs" />
+    <Compile Include="ProfileServiceTests.cs" />
     <Compile Include="UpdateServiceTests.cs" />
     <Compile Include="WindowsCommandLineTests.cs" />
+    <Compile Include="ThemeManagerTests.cs" />
+    <Compile Include="UpdaterTargetTests.cs" />
   </ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

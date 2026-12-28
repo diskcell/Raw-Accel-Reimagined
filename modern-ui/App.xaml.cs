@@ -25,7 +25,7 @@ namespace RawAccelModern
             {
                 try
                 {
-                    DriverConfig.Deactivate();
+                    DriverClient.Deactivate();
                     Shutdown(0);
                 }
                 catch
