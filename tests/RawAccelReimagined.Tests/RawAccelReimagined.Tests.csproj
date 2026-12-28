@@ -16,10 +16,15 @@
     <Reference Include="System" />
     <Reference Include="System.Core" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.ServiceProcess" />
     <Reference Include="PresentationCore" />
     <Reference Include="WindowsBase" />
     <Reference Include="Newtonsoft.Json">
       <HintPath>..\..\Newtonsoft.Json.dll</HintPath>
+      <Private>True</Private>
+    </Reference>
+    <Reference Include="wrapper">
+      <HintPath>..\..\wrapper.dll</HintPath>
       <Private>True</Private>
     </Reference>
   </ItemGroup>
@@ -30,6 +35,15 @@
     </Compile>
     <Compile Include="..\..\modern-ui\CurveMath.cs">
       <Link>Production\CurveMath.cs</Link>
+    </Compile>
+    <Compile Include="..\..\modern-ui\DiagnosticsService.cs">
+      <Link>Production\DiagnosticsService.cs</Link>
+    </Compile>
+    <Compile Include="..\..\modern-ui\DriverClient.cs">
+      <Link>Production\DriverClient.cs</Link>
+    </Compile>
+    <Compile Include="..\..\modern-ui\GlobalHotkeyService.cs">
+      <Link>Production\GlobalHotkeyService.cs</Link>
     </Compile>
     <Compile Include="..\..\modern-ui\Localization.cs">
       <Link>Production\Localization.cs</Link>
@@ -53,6 +67,8 @@
     <Compile Include="Program.cs" />
     <Compile Include="SettingsStoreTests.cs" />
     <Compile Include="CurveMathTests.cs" />
+    <Compile Include="DiagnosticsServiceTests.cs" />
+    <Compile Include="GlobalHotkeyServiceTests.cs" />
     <Compile Include="LocalizationTests.cs" />
     <Compile Include="ProfileServiceTests.cs" />
     <Compile Include="UpdateServiceTests.cs" />

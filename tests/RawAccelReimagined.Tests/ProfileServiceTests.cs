@@ -1,3 +1,5 @@
+using System.IO;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using RawAccelModern;
 
@@ -7,6 +9,20 @@ namespace RawAccelReimagined.Tests
     {
         internal static void Run()
         {
+            Test.Run("Switching the default profile retains all profiles and device assignments", delegate
+            {
+                JObject settings = CreateSettings();
+                JToken devices = settings["devices"].DeepClone();
+                JToken defaults = settings["defaultDeviceConfig"].DeepClone();
+                ProfileService.MakeDefault(settings, "Default");
+                Check.Equal("Default", (string)settings["profiles"][0]["name"], "new default is first");
+                Check.Equal("FPS", (string)settings["profiles"][1]["name"], "previous default is retained");
+                Check.True(JToken.DeepEquals(devices, settings["devices"]), "device associations unchanged");
+                Check.True(JToken.DeepEquals(defaults, settings["defaultDeviceConfig"]), "device configuration unchanged");
+                Check.Throws<ProfileRuleException>(() => ProfileService.MakeDefault(settings, "Missing"), "missing profile");
+                Check.Equal("Default", (string)settings["profiles"][0]["name"], "failed switch leaves default unchanged");
+            });
+
             Test.Run("Profile names are trimmed and reject empty, long and invalid values", delegate
             {
                 Check.Equal("Perfil FPS", ProfileService.NormalizeName("  Perfil FPS  "), "trim");
@@ -89,19 +105,111 @@ namespace RawAccelReimagined.Tests
                 Check.Equal(800, (int)settings["defaultDeviceConfig"]["dpi"], "defaults untouched");
             });
 
-            Test.Run("Import requires a unique alternate name when the original name is taken", delegate
+            Test.Run("A single profile round-trips without transferring device settings", delegate
             {
-                JObject settings = CreateSettings();
-                JObject file = JObject.Parse("{\"format\":\"RawAccelReimagined.Profile\",\"formatVersion\":1,\"profile\":{\"name\":\" FPS \",\"gain\":3}}");
-                JObject profile = ProfileService.ReadImportedProfile(file);
-                string originalName;
-                Check.Throws<ProfileRuleException>(() => ProfileService.ImportProfile(settings, profile, null, out originalName), "missing alternate name");
-                Check.Throws<ProfileRuleException>(() => ProfileService.ImportProfile(settings, profile, "default", out originalName), "duplicate alternate name");
-                Check.Equal("Imported", ProfileService.ImportProfile(settings, profile, " Imported ", out originalName), "normalized alternate name");
-                Check.Equal("FPS", originalName, "normalized original name");
-                Check.Equal(3, (int)settings["profiles"][2]["gain"], "profile values copied");
-                Check.Equal(" FPS ", (string)profile["name"], "imported template left untouched");
+                JObject source = CreatePortableSettings();
+                string selectedName;
+                string json = ProfileService.ExportProfiles(source, 0, out selectedName);
+                Check.Equal("FPS", selectedName, "export name");
+                JObject file = JObject.Parse(json);
+                Check.Equal("RawAccelReimagined.Profile", (string)file["format"], "existing single-profile format");
+                Check.Equal<JToken>(null, file["devices"], "no devices exported");
+                Check.Equal<JToken>(null, file["defaultDeviceConfig"], "no device defaults exported");
+                file["devices"] = new JArray(new JObject(new JProperty("id", "foreign")));
+
+                JObject destination = CreatePortableSettings();
+                ((JArray)destination["profiles"])[0].Remove();
+                JObject evaluated = null;
+                ProfileImport import = ProfileService.PrepareImport(destination, file.ToString(), null, candidate => evaluated = candidate);
+                Check.Equal("FPS", import.Names[0], "imported name");
+                Check.Equal("1.7.0", import.SourceVersion, "source Raw Accel version");
+                Check.Equal(import.Settings, evaluated, "result was presented to the validator");
+                Check.True(JToken.DeepEquals(source["profiles"][0], import.Settings["profiles"][1]), "profile values round-trip");
+                Check.True(JToken.DeepEquals(destination["devices"], import.Settings["devices"]), "device settings unchanged");
+                Check.Equal(1, ((JArray)destination["profiles"]).Count, "original settings untouched");
             });
+
+            Test.Run("A bundle exports all profiles and imports them with unique names", delegate
+            {
+                JObject settings = CreatePortableSettings();
+                string selectedName;
+                string json = ProfileService.ExportProfiles(settings, null, out selectedName);
+                Check.Equal<string>(null, selectedName, "no single selection");
+                ProfileImport result = ProfileService.PrepareImport(settings, json, "not used for bundles", candidate => { });
+                Check.Equal(2, result.Names.Count, "imported count");
+                Check.Equal("FPS (2)", result.Names[0], "first profile renamed");
+                Check.Equal("Default (2)", result.Names[1], "second profile renamed");
+                Check.Equal("FPS", (string)result.Settings["profiles"][0]["name"], "existing profile kept");
+                Check.Equal("Default", (string)result.Settings["profiles"][1]["name"], "existing default kept");
+            });
+
+            Test.Run("Import rejects empty, corrupt, unsupported and incomplete JSON before engine validation", delegate
+            {
+                JObject settings = CreatePortableSettings();
+                foreach (string invalid in new[]
+                {
+                    null, "", " \n ", "{ broken", "[]", "{}",
+                    "{\"format\":\"RawAccelReimagined.Profile\",\"formatVersion\":1,\"profile\":{}}",
+                    "{\"format\":\"RawAccelReimagined.Profile\",\"formatVersion\":1,\"profile\":{\"name\":\"New\"}}",
+                    "{\"format\":\"RawAccelReimagined.Profiles\",\"formatVersion\":1,\"profiles\":[]}",
+                    "{\"format\":\"RawAccelReimagined.Profiles\",\"formatVersion\":1,\"profiles\":[null]}",
+                    "{\"format\":\"RawAccelReimagined.Profile\",\"formatVersion\":1,\"formatVersion\":1}",
+                    "{} {}"
+                })
+                {
+                    bool validated = false;
+                    Check.Throws<ProfileRuleException>(() => ProfileService.PrepareImport(settings, invalid, null, candidate => validated = true), "invalid profile JSON");
+                    Check.False(validated, "validator was not called");
+                    Check.Equal(2, ((JArray)settings["profiles"]).Count, "existing profiles unchanged");
+                }
+            });
+
+            Test.Run("Conflicting names are suffixed without overwriting profiles and accept a unique override", delegate
+            {
+                JObject settings = CreatePortableSettings();
+                ProfileService.CreateProfile(settings, "fps (2)", 0, null);
+                string selectedName;
+                string json = ProfileService.ExportProfiles(settings, 0, out selectedName);
+                ProfileImport automatic = ProfileService.PrepareImport(settings, json, null, candidate => { });
+                Check.Equal("FPS (3)", automatic.Names[0], "next available case-insensitive suffix");
+                Check.Equal("FPS", (string)automatic.Settings["profiles"][0]["name"], "original was not overwritten");
+                Check.Throws<ProfileRuleException>(() => ProfileService.PrepareImport(settings, json, "default", candidate => { }), "duplicate override");
+                Check.Equal("Imported", ProfileService.PrepareImport(settings, json, " Imported ", candidate => { }).Names[0], "normalized override");
+
+                string longName = new string('a', 48);
+                ProfileService.CreateProfile(settings, longName, 0, null);
+                json = ProfileService.ExportProfiles(settings, 3, out selectedName);
+                ProfileImport longNameImport = ProfileService.PrepareImport(settings, json, null, candidate => { });
+                Check.Equal(new string('a', 44) + " (2)", longNameImport.Names[0], "suffix obeys name length limit");
+            });
+
+            Test.Run("An engine validation failure does not change the existing profiles or devices", delegate
+            {
+                JObject settings = CreatePortableSettings();
+                JObject original = (JObject)settings.DeepClone();
+                string selectedName;
+                string json = ProfileService.ExportProfiles(settings, 0, out selectedName);
+                InvalidDataException error = new InvalidDataException("engine rejection");
+                InvalidDataException actual = Check.Throws<InvalidDataException>(() => ProfileService.PrepareImport(settings, json, null, candidate =>
+                {
+                    Check.Equal(3, ((JArray)candidate["profiles"]).Count, "validator sees merged settings");
+                    throw error;
+                }), "engine rejection");
+                Check.Equal(error, actual, "original engine error propagated");
+                ProfileRuleException malformed = Check.Throws<ProfileRuleException>(() => ProfileService.PrepareImport(
+                    settings, json, null, candidate => { throw new JsonSerializationException("invalid mode"); }), "engine deserialization rejection");
+                Check.Equal("The imported profile contains values that Raw Accel cannot read.", malformed.Message, "clear import error");
+                Check.True(JToken.DeepEquals(original, settings), "source settings untouched");
+            });
+        }
+
+        private static JObject CreatePortableSettings()
+        {
+            JObject settings = CreateSettings();
+            settings["version"] = "1.7.0";
+            foreach (JObject profile in (JArray)settings["profiles"])
+                profile["Whole or horizontal accel parameters"] = new JObject(new JProperty("mode", "natural"));
+            return settings;
         }
 
         private static JObject CreateSettings()

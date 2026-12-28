@@ -21,12 +21,111 @@ namespace RawAccelModern
         }
     }
 
+    internal sealed class CurveParameter
+    {
+        internal readonly string Key;
+        internal readonly string Label;
+        internal readonly double DefaultValue;
+        private readonly double minimum;
+        private readonly bool includeMinimum;
+        private readonly double maximum;
+
+        internal CurveParameter(string key, string label, double defaultValue, double minimum,
+            bool includeMinimum = false, double maximum = Double.MaxValue)
+        {
+            Key = key;
+            Label = label;
+            DefaultValue = defaultValue;
+            this.minimum = minimum;
+            this.includeMinimum = includeMinimum;
+            this.maximum = maximum;
+        }
+
+        internal bool IsCap { get { return Key == "x" || Key == "y"; } }
+
+        internal bool IsValid(double value)
+        {
+            return (includeMinimum ? value >= minimum : value > minimum) && value <= maximum;
+        }
+    }
+
     /// <summary>
     /// Pure curve and LUT math extracted from the main window. Nothing here touches WPF controls,
     /// the driver wrapper or files, so every method can be unit tested in isolation.
     /// </summary>
     internal static class CurveMath
     {
+        private static readonly CurveParameter Smooth = new CurveParameter("smooth", "Curve Smoothness", 0.5, 0, true, 1);
+        private static readonly Dictionary<string, CurveParameter[]> ModeParameters =
+            new Dictionary<string, CurveParameter[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                { "jump", new[]
+                    {
+                        new CurveParameter("x", "Jump Speed", 15, 0),
+                        new CurveParameter("y", "Jump Multiplier", 1.5, 0),
+                        Smooth
+                    }
+                },
+                { "synchronous", new[]
+                    {
+                        new CurveParameter("syncSpeed", "Sync Speed", 5, 0),
+                        new CurveParameter("motivity", "Motivity", 1.5, 1),
+                        new CurveParameter("gamma", "Gamma", 1, 0),
+                        Smooth
+                    }
+                },
+                { "power", new[]
+                    {
+                        new CurveParameter("exponentPower", "Power Exponent", 0.05, 0),
+                        new CurveParameter("scale", "Power Scale", 1, 0),
+                        new CurveParameter("outputOffset", "Power Output Offset", 0, 0, true),
+                        new CurveParameter("x", "Power Input Cap", 15, 0, true),
+                        new CurveParameter("y", "Power Output Cap", 1.5, 0, true)
+                    }
+                }
+            };
+
+        internal static IList<CurveParameter> GetModeParameters(string mode)
+        {
+            CurveParameter[] parameters;
+            return ModeParameters.TryGetValue(mode, out parameters) ? Array.AsReadOnly(parameters) : null;
+        }
+
+        internal static bool IsPowerCapValid(string mode, double input, double output, double offset)
+        {
+            if (mode == "in_out" && (input <= 0 || output <= 0)) return false;
+            return mode == "input" || output == 0 || output >= offset;
+        }
+
+        internal static List<double> SamplePreview(double maximumInputSpeed, Func<double, double> ratioAtSpeed)
+        {
+            List<double> values = new List<double>(101);
+            for (int i = 0; i <= 100; i++)
+            {
+                double speed = Math.Max(0.01, maximumInputSpeed * (i / 100.0));
+                double ratio = ratioAtSpeed(speed);
+                // Leave headroom for graph ticks and reject unusable results before drawing.
+                if (Double.IsNaN(ratio) || Math.Abs(ratio) > Double.MaxValue / 128)
+                    throw new ArithmeticException("The engine returned a non-finite or out-of-range curve.");
+                values.Add(Math.Max(0, ratio));
+            }
+            return values;
+        }
+
+        internal static List<double> SampleNaturalFallback(double maximumInputSpeed, double sensitivity, double offset, double decay, double limit)
+        {
+            decay = Math.Max(0.01, decay);
+            limit = Math.Max(0, limit);
+            List<double> values = new List<double>(101);
+            for (int i = 0; i <= 100; i++)
+            {
+                double speed = maximumInputSpeed * i / 100.0;
+                double rise = speed <= offset ? 0 : 1 - Math.Exp(-(speed - offset) * decay / 22.0);
+                values.Add(sensitivity * (1 + rise * limit / 2.0));
+            }
+            return values;
+        }
+
         /// <summary>
         /// Parses a user typed number, accepting both '.' and ',' as decimal separator.
         /// Returns <paramref name="fallback"/> when the text is null, empty or not a number.

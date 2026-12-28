@@ -1,3 +1,25 @@
+# Raw Accel Reimagined 1.9.0
+
+## English
+
+- Profile Import/Export (Single & Batch): Added support for exporting the selected profile or all profiles to JSON and importing both formats while remaining compatible with previously exported files. Validates configs with `DriverConfig.Convert`, rejects invalid or oversized files (over 2 MB), resolves name conflicts safely, and preserves existing device assignments.
+- Quick System & Driver Diagnostics: Added a "Generate diagnostic report" button in Driver & Recovery with view, copy, and save-to-`.txt` actions in EN/PT-BR. Reports app version, Windows build/architecture, `rawaccel.sys` presence, read-only driver/service status, Raw Input polling estimate, and a capped `crash.log` snippet (30 lines / 16 KiB) with user path masking.
+- System Tray Quick Switch & Global Hotkey: Added a "Quick profile switch" submenu in the system tray to change the default active profile asynchronously with concurrency locking and rollback on `writer.exe` failure. Added an optional global hotkey (`Ctrl+Shift+1` through `Ctrl+Shift+9`, disabled by default) to cycle profiles without opening the main window.
+- New Curve Editors (Jump, Synchronous & Power): Replaced the remaining pending editors with interactive fields, EN/PT-BR help, and real-time previews powered by `DriverConfig.Convert` for Jump, Synchronous (including Motivity), and Power modes.
+- Release Notes Workflow: Updated `.github/workflows/release.yml` so GitHub Releases display only the notes for the published version while preserving the full history in `RELEASE_NOTES.md`.
+- Automated Tests: Expanded the unit test suite from 68 to 85 passing tests.
+
+## Português
+
+- Exportar e Importar Perfis (Individual e em Lote): Adicionado suporte para exportar o perfil selecionado ou todos os perfis em JSON e importar ambos os formatos mantendo compatibilidade com arquivos antigos. Valida as configurações com `DriverConfig.Convert`, rejeita arquivos inválidos ou maiores que 2 MB, resolve conflitos de nome com segurança e preserva associações por dispositivo.
+- Diagnóstico Rápido do Sistema e Driver: Adicionado o botão "Gerar relatório de diagnóstico" em Driver e Recuperação com opções de visualizar, copiar e salvar como `.txt` em EN/PT-BR. Inclui versão do app, build/arquitetura do Windows, presença do `rawaccel.sys`, estado do driver/serviço em modo somente leitura, estimativa de polling via Raw Input e trecho limitado do `crash.log` (30 linhas / 16 KiB) com mascaramento de caminhos do usuário.
+- Troca Rápida na Bandeja e Atalho Global: Adicionado o submenu "Troca rápida de perfil" na bandeja do sistema para alterar o perfil padrão de forma assíncrona, com bloqueio concorrente e restauração em caso de falha do `writer.exe`. Adicionado atalho global opcional (`Ctrl+Shift+1` a `Ctrl+Shift+9`, desativado por padrão) para alternar perfis sem abrir a janela principal.
+- Novos Editores de Curva (Jump, Synchronous e Power): Substituídos os últimos editores pendentes por campos interativos, ajuda EN/PT-BR e prévia em tempo real via `DriverConfig.Convert` para os modos Jump, Synchronous (incluindo Motivity) e Power.
+- Workflow de Release Notes: Atualizado `.github/workflows/release.yml` para que cada Release no GitHub exiba apenas as notas da versão publicada, preservando o histórico completo no `RELEASE_NOTES.md`.
+- Testes Automatizados: Suíte de testes unitários expandida de 68 para 85 testes passando.
+
+---
+
 # Raw Accel Reimagined 1.8.8
 
 ## English

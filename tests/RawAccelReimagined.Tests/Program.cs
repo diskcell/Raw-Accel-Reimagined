@@ -19,6 +19,8 @@ namespace RawAccelReimagined.Tests
 
             RunGroup("SettingsStore", SettingsStoreTests.Run);
             RunGroup("CurveMath", CurveMathTests.Run);
+            RunGroup("DiagnosticsService", DiagnosticsServiceTests.Run);
+            RunGroup("GlobalHotkeyService", GlobalHotkeyServiceTests.Run);
             RunGroup("Localization", LocalizationTests.Run);
             RunGroup("ProfileService", ProfileServiceTests.Run);
             RunGroup("UpdateService", UpdateServiceTests.Run);

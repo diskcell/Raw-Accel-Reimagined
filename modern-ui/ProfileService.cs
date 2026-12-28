@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Text;
+using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 
 namespace RawAccelModern
@@ -9,15 +12,28 @@ namespace RawAccelModern
     internal sealed class ProfileRuleException : Exception
     {
         internal ProfileRuleException(string message) : base(message) { }
+        internal ProfileRuleException(string message, Exception innerException) : base(message, innerException) { }
+    }
+
+    internal sealed class ProfileImport
+    {
+        internal JObject Settings { get; set; }
+        internal IList<string> Names { get; set; }
+        internal string SourceVersion { get; set; }
     }
 
     internal static class ProfileService
     {
+        private const string SingleProfileFormat = "RawAccelReimagined.Profile";
+        private const string ProfileBundleFormat = "RawAccelReimagined.Profiles";
+        private const int MaximumProfileFileBytes = 2 * 1024 * 1024;
+        private const int MaximumNameLength = 48;
+
         internal static string NormalizeName(string value)
         {
             string name = (value ?? String.Empty).Trim();
             if (name.Length == 0) throw new ProfileRuleException("Profile name is required.");
-            if (name.Length > 48 || name.Any(character => Char.IsControl(character)) || name.IndexOfAny(new[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' }) >= 0)
+            if (name.Length > MaximumNameLength || name.Any(character => Char.IsControl(character)) || name.IndexOfAny(new[] { '\\', '/', ':', '*', '?', '"', '<', '>', '|' }) >= 0)
                 throw new ProfileRuleException("Profile name contains invalid characters.");
             return name;
         }
@@ -28,6 +44,17 @@ namespace RawAccelModern
             foreach (char invalid in Path.GetInvalidFileNameChars()) safe = safe.Replace(invalid, '-');
             safe = safe.Trim(' ', '.');
             return safe.Length == 0 ? "profile" : safe;
+        }
+
+        internal static void MakeDefault(JObject settings, string profileName)
+        {
+            JArray profiles = GetExistingProfiles(settings);
+            JObject selected = profiles.OfType<JObject>().FirstOrDefault(profile => profile["name"] != null &&
+                String.Equals(profile["name"].ToString(), profileName, StringComparison.Ordinal));
+            if (selected == null) throw new ProfileRuleException("The selected profile was not found.");
+            if (selected == profiles[0]) return;
+            selected.Remove();
+            profiles.AddFirst(selected);
         }
 
         internal static void CreateProfile(JObject settings, string name, int? sourceIndex, Func<JObject> getDefaultSettings)
@@ -87,32 +114,141 @@ namespace RawAccelModern
             return count;
         }
 
-        internal static JObject ReadImportedProfile(JObject file)
-        {
-            int formatVersion;
-            if (file["format"] == null || file["format"].ToString() != "RawAccelReimagined.Profile" ||
-                file["formatVersion"] == null || !Int32.TryParse(file["formatVersion"].ToString(), out formatVersion) || formatVersion != 1)
-                throw new ProfileRuleException("Unsupported profile file.");
-            JObject profile = file["profile"] as JObject;
-            if (profile == null || profile["name"] == null)
-                throw new ProfileRuleException("The imported profile is missing or invalid.");
-            return profile;
-        }
-
-        internal static string ImportProfile(JObject settings, JObject importedProfile, string requestedName, out string originalName)
+        internal static string ExportProfiles(JObject settings, int? selectedIndex, out string selectedName)
         {
             JArray profiles = GetExistingProfiles(settings);
-            originalName = NormalizeName(importedProfile["name"].ToString());
-            string targetName = originalName;
-            if (HasNamedProfile(profiles.OfType<JObject>(), originalName, StringComparison.OrdinalIgnoreCase))
+            JObject file = new JObject();
+            file["format"] = selectedIndex.HasValue ? SingleProfileFormat : ProfileBundleFormat;
+            file["formatVersion"] = 1;
+            file["rawAccelVersion"] = settings["version"] == null ? "unknown" : settings["version"].ToString();
+            file["exportedAtUtc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
+            selectedName = null;
+            if (selectedIndex.HasValue)
             {
-                if (String.IsNullOrWhiteSpace(requestedName))
-                    throw new ProfileRuleException("This profile name already exists. Enter a different name in New profile name and import again.");
-                targetName = NormalizeName(requestedName);
-                EnsureUniqueName(profiles.OfType<JObject>(), targetName);
+                JObject profile = GetSelectedProfile(profiles, selectedIndex.Value);
+                selectedName = profile["name"].ToString();
+                file["profile"] = profile.DeepClone();
             }
-            AddProfile(profiles, importedProfile, targetName);
-            return targetName;
+            else
+            {
+                file["profiles"] = profiles.DeepClone();
+            }
+            string json = file.ToString(Formatting.Indented);
+            if (Encoding.UTF8.GetByteCount(json) > MaximumProfileFileBytes)
+                throw new ProfileRuleException("Profile files must be no larger than 2 MB.");
+            return json;
+        }
+
+        internal static string ReadProfileFile(string path)
+        {
+            using (FileStream stream = File.OpenRead(path))
+            using (StreamReader reader = new StreamReader(stream))
+            {
+                if (stream.Length > MaximumProfileFileBytes)
+                    throw new ProfileRuleException("Profile files must be no larger than 2 MB.");
+                return reader.ReadToEnd();
+            }
+        }
+
+        internal static ProfileImport PrepareImport(JObject settings, string json, string requestedName, Action<JObject> validateSettings)
+        {
+            JObject file = ParseProfileFile(json);
+            string format = file["format"] != null && file["format"].Type == JTokenType.String ? (string)file["format"] : null;
+            bool single = format == SingleProfileFormat;
+            int formatVersion;
+            if ((!single && format != ProfileBundleFormat) || file["formatVersion"] == null ||
+                !Int32.TryParse(file["formatVersion"].ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out formatVersion) ||
+                formatVersion != 1)
+                throw new ProfileRuleException("Unsupported profile file.");
+
+            JArray bundle = file["profiles"] as JArray;
+            IEnumerable<JToken> entries = single ? (IEnumerable<JToken>)new[] { file["profile"] } : bundle;
+            if (entries == null || (!single && bundle.Count == 0))
+                throw new ProfileRuleException("The imported profile is missing or invalid.");
+
+            // Validate a complete candidate without changing live settings, even if a later profile fails.
+            JObject candidate = (JObject)settings.DeepClone();
+            JArray profiles = GetExistingProfiles(candidate);
+            HashSet<string> usedNames = new HashSet<string>(
+                profiles.OfType<JObject>().Where(profile => profile["name"] != null).Select(profile => profile["name"].ToString()),
+                StringComparer.OrdinalIgnoreCase);
+            List<string> importedNames = new List<string>();
+            foreach (JToken entry in entries)
+            {
+                JObject profile = entry as JObject;
+                JObject parameters = profile == null ? null : profile["Whole or horizontal accel parameters"] as JObject;
+                if (profile == null || profile["name"] == null || profile["name"].Type != JTokenType.String ||
+                    parameters == null || parameters["mode"] == null || parameters["mode"].Type != JTokenType.String ||
+                    String.IsNullOrWhiteSpace((string)parameters["mode"]))
+                    throw new ProfileRuleException("The imported profile is missing or invalid.");
+
+                string name = NormalizeName((string)profile["name"]);
+                if (usedNames.Contains(name))
+                {
+                    if (single && !String.IsNullOrWhiteSpace(requestedName))
+                    {
+                        name = NormalizeName(requestedName);
+                        if (usedNames.Contains(name))
+                            throw new ProfileRuleException("A profile with this name already exists.");
+                    }
+                    else
+                    {
+                        name = GetUniqueImportName(name, usedNames);
+                    }
+                }
+                usedNames.Add(name);
+                importedNames.Add(name);
+                AddProfile(profiles, profile, name);
+            }
+
+            try
+            {
+                validateSettings(candidate);
+            }
+            catch (JsonException ex)
+            {
+                throw new ProfileRuleException("The imported profile contains values that Raw Accel cannot read.", ex);
+            }
+            return new ProfileImport
+            {
+                Settings = candidate,
+                Names = importedNames,
+                SourceVersion = file["rawAccelVersion"] == null ? "unknown" : file["rawAccelVersion"].ToString()
+            };
+        }
+
+        private static JObject ParseProfileFile(string json)
+        {
+            if (String.IsNullOrWhiteSpace(json))
+                throw new ProfileRuleException("The profile file is empty.");
+            try
+            {
+                using (JsonTextReader reader = new JsonTextReader(new StringReader(json)))
+                {
+                    reader.DateParseHandling = DateParseHandling.None;
+                    reader.MaxDepth = 64;
+                    JObject file = JObject.Load(reader, new JsonLoadSettings { DuplicatePropertyNameHandling = DuplicatePropertyNameHandling.Error });
+                    if (!reader.Read()) return file;
+                }
+            }
+            catch (JsonException ex)
+            {
+                throw new ProfileRuleException("The profile file contains invalid JSON.", ex);
+            }
+            throw new ProfileRuleException("The profile file contains invalid JSON.");
+        }
+
+        private static string GetUniqueImportName(string original, HashSet<string> usedNames)
+        {
+            for (int number = 2; ; number++)
+            {
+                string suffix = " (" + number.ToString(CultureInfo.InvariantCulture) + ")";
+                int length = Math.Min(original.Length, MaximumNameLength - suffix.Length);
+                if (length < original.Length && Char.IsHighSurrogate(original[length - 1])) length--;
+                string stem = original.Substring(0, length).TrimEnd();
+                string name = stem + suffix;
+                if (!usedNames.Contains(name)) return name;
+            }
         }
 
         internal static JObject FindDeviceSettings(JObject settings, string id)
@@ -199,7 +335,7 @@ namespace RawAccelModern
 
         private static JArray GetExistingProfiles(JObject settings)
         {
-            JArray profiles = settings["profiles"] as JArray;
+            JArray profiles = settings == null ? null : settings["profiles"] as JArray;
             if (profiles == null || profiles.Count == 0)
                 throw new ProfileRuleException("No profiles were found in settings.json.");
             return profiles;

@@ -18,6 +18,7 @@
     <Reference Include="System.Core" />
     <Reference Include="System.Drawing" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.ServiceProcess" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xaml" />
     <Reference Include="WindowsBase" />
@@ -52,11 +53,16 @@
     <Compile Include="AppDialog.cs" />
     <Compile Include="CrashReporter.cs" />
     <Compile Include="CurveMath.cs" />
+    <Compile Include="DiagnosticsService.cs" />
     <Compile Include="DriverClient.cs" />
+    <Compile Include="GlobalHotkeyService.cs" />
     <Compile Include="Localization.cs" />
     <Compile Include="ProfileService.cs" />
     <Compile Include="SettingsStore.cs" />
     <Compile Include="ThemeManager.cs" />
+    <Compile Include="MainWindow.CurveEditors.cs">
+      <DependentUpon>MainWindow.xaml</DependentUpon>
+    </Compile>
     <Compile Include="MainWindow.xaml.cs">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </Compile>

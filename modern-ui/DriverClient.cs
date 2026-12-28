@@ -1,10 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Threading.Tasks;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using ServiceController = System.ServiceProcess.ServiceController;
+using ServiceControllerStatus = System.ServiceProcess.ServiceControllerStatus;
 
 namespace RawAccelModern
 {
@@ -27,13 +30,43 @@ namespace RawAccelModern
             if (writerOperationInProgress) throw new InvalidOperationException(busyMessage);
         }
 
-        internal async Task<int> WriteSettingsAsync(string busyMessage)
+        internal Task<int> WriteSettingsAsync(string busyMessage)
+        {
+            return RunWriterOperationAsync(busyMessage, WriteSettings);
+        }
+
+        internal async Task<JObject> SwitchDefaultProfileAsync(string name, string busyMessage, string validationMessage, string writerError)
+        {
+            JObject switched = null;
+            await RunWriterOperationAsync(busyMessage, delegate
+            {
+                string original = File.ReadAllText(settingsPath);
+                switched = JObject.Parse(original);
+                ProfileService.MakeDefault(switched, name);
+                ValidateSettings(switched, validationMessage);
+                SettingsStore.WriteTextAtomically(settingsPath, switched.ToString(Formatting.Indented));
+                try
+                {
+                    int result = WriteSettings();
+                    CheckWriterExitCode(result, writerError);
+                    return result;
+                }
+                catch
+                {
+                    SettingsStore.WriteTextAtomically(settingsPath, original);
+                    throw;
+                }
+            });
+            return switched;
+        }
+
+        private async Task<int> RunWriterOperationAsync(string busyMessage, Func<int> run)
         {
             EnsureWriterIdle(busyMessage);
             writerOperationInProgress = true;
             try
             {
-                return await Task.Run(() => WriteSettings());
+                return await Task.Run(run);
             }
             finally
             {
@@ -81,9 +114,7 @@ namespace RawAccelModern
 
         internal static void ValidateSettings(JObject settings, string rejectionMessage)
         {
-            Tuple<DriverConfig, string> result = ConvertSettings(settings);
-            if (result == null || result.Item1 == null)
-                throw new InvalidDataException(rejectionMessage + " " + (result == null ? String.Empty : result.Item2));
+            ConvertSettings(settings, rejectionMessage);
         }
 
         internal static JObject GetDefaultSettings()
@@ -98,6 +129,35 @@ namespace RawAccelModern
             return active != null && active.profiles != null && active.profiles.Count > 0;
         }
 
+        internal static string GetActiveDefaultProfileName(bool includeDisabled)
+        {
+            DriverConfig active = DriverConfig.GetActive();
+            return active == null || (!includeDisabled && active.defaultDeviceConfig.disable) || active.profiles == null || active.profiles.Count == 0
+                ? null : active.profiles[0].name;
+        }
+
+        internal void ReadDiagnostics(DiagnosticsSnapshot snapshot)
+        {
+            const string driverFile = "rawaccel.sys";
+            snapshot.InstalledDriverFilePresent = File.Exists(Path.Combine(Environment.SystemDirectory, "drivers", driverFile));
+            snapshot.BundledDriverFilePresent = File.Exists(Path.Combine(rootDirectory, "driver", driverFile));
+            try
+            {
+                using (ServiceController service = new ServiceController("rawaccel"))
+                    snapshot.DriverRunning = service.Status == ServiceControllerStatus.Running;
+            }
+            catch (InvalidOperationException ex)
+            {
+                Win32Exception error = ex.InnerException as Win32Exception;
+                if (error != null && error.NativeErrorCode == 1060) snapshot.DriverRunning = false;
+            }
+            if (snapshot.DriverRunning != false)
+            {
+                try { snapshot.ActiveProfiles = HasActiveProfiles(); }
+                catch (Exception) { } // Diagnostics can still report the service status if the wrapper cannot connect.
+            }
+        }
+
         internal static void Deactivate()
         {
             DriverConfig.Deactivate();
@@ -108,30 +168,28 @@ namespace RawAccelModern
             return MultiHandleDevice.GetList();
         }
 
-        internal static void SampleCurve(JObject settings, int profileIndex, double maximumInputSpeed, IList<double> values)
+        internal static List<double> SampleCurve(JObject settings, int profileIndex, double maximumInputSpeed, string rejectionMessage)
         {
-            Tuple<DriverConfig, string> conversion = ConvertSettings(settings);
-            if (conversion == null || conversion.Item1 == null)
-                throw new InvalidDataException(conversion == null ? "Driver conversion failed" : conversion.Item2);
-
-            Profile profile = conversion.Item1.profiles[profileIndex];
+            Profile profile = ConvertSettings(settings, rejectionMessage).profiles[profileIndex];
             using (ManagedAccel baseAccel = new ManagedAccel(profile))
             {
-                for (int i = 0; i <= 100; i++)
+                return CurveMath.SamplePreview(maximumInputSpeed, speed =>
                 {
-                    double speed = Math.Max(0.01, maximumInputSpeed * i / 100.0);
                     using (ManagedAccel sample = baseAccel.CreateStatelessCopy())
                     {
                         Tuple<double, double> output = sample.Accelerate(1000, 0, 1.0, 1000.0 / speed);
-                        values.Add(Math.Max(0, output.Item1 / 1000.0));
+                        return output.Item1 / 1000.0;
                     }
-                }
+                });
             }
         }
 
-        private static Tuple<DriverConfig, string> ConvertSettings(JObject settings)
+        private static DriverConfig ConvertSettings(JObject settings, string rejectionMessage)
         {
-            return DriverConfig.Convert(settings.ToString(Formatting.None));
+            Tuple<DriverConfig, string> result = DriverConfig.Convert(settings.ToString(Formatting.None));
+            if (result == null || result.Item1 == null)
+                throw new InvalidDataException(rejectionMessage + " " + (result == null ? String.Empty : result.Item2));
+            return result.Item1;
         }
     }
 }

@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using Newtonsoft.Json.Linq;
 using RawAccelModern;
 
 namespace RawAccelReimagined.Tests
@@ -8,6 +11,82 @@ namespace RawAccelReimagined.Tests
     {
         internal static void Run()
         {
+            Test.Run("Jump validates positive thresholds and previews a hard step with Gain off", delegate
+            {
+                JObject settings = LoadCurveDefaults("jump");
+                JObject accel = HorizontalCurve(settings);
+                Check.False(Parameter("jump", "x").IsValid(0), "zero input is invalid");
+                Check.False(Parameter("jump", "y").IsValid(0), "zero multiplier is invalid");
+                Check.True(Parameter("jump", "smooth").IsValid(1), "maximum smoothness is inclusive");
+                Check.False(Parameter("jump", "smooth").IsValid(1.01), "smoothness above the maximum");
+                List<double> smooth = DriverClient.SampleCurve(settings, 0, 30, "invalid");
+                AssertPreview(smooth);
+
+                accel["Gain / Velocity"] = false;
+                accel["smooth"] = 0;
+                List<double> step = DriverClient.SampleCurve(settings, 0, 30, "invalid");
+                AssertPreview(step);
+                Check.Near(1, step[25], "below the step", 0.002);
+                Check.Near(1.5, step[75], "above the step", 0.002);
+                ((JObject)accel["Cap / Jump"])["x"] = 0;
+                Check.Throws<InvalidDataException>(() => DriverClient.SampleCurve(settings, 0, 30, "invalid"), "engine rejects zero jump speed");
+            });
+
+            Test.Run("Synchronous validates Motivity, gamma and sync speed and previews the default transition", delegate
+            {
+                JObject settings = LoadCurveDefaults("synchronous");
+                Check.False(Parameter("synchronous", "motivity").IsValid(1), "Motivity must exceed 1");
+                Check.False(Parameter("synchronous", "gamma").IsValid(0), "gamma is strictly positive");
+                Check.False(Parameter("synchronous", "syncSpeed").IsValid(0), "sync speed is strictly positive");
+                Check.False(Parameter("synchronous", "smooth").IsValid(-0.01), "smoothness below zero");
+                Check.False(Parameter("synchronous", "gamma").IsValid(Double.NaN), "non-finite gamma");
+                List<double> values = DriverClient.SampleCurve(settings, 0, 20, "invalid");
+                AssertPreview(values);
+                Check.True(values[0] < 1 && values[100] > 1, "default transition crosses base sensitivity");
+                HorizontalCurve(settings)["motivity"] = 1;
+                Check.Throws<InvalidDataException>(() => DriverClient.SampleCurve(settings, 0, 20, "invalid"), "engine rejects Motivity of 1");
+            });
+
+            Test.Run("Power validates its cap modes and previews the uncapped and capped velocity curves", delegate
+            {
+                JObject settings = LoadCurveDefaults("power");
+                JObject accel = HorizontalCurve(settings);
+                JObject cap = (JObject)accel["Cap / Jump"];
+                Check.False(Parameter("power", "exponentPower").IsValid(0), "positive exponent");
+                Check.False(Parameter("power", "scale").IsValid(Double.PositiveInfinity), "finite scale");
+                Check.True(Parameter("power", "outputOffset").IsValid(0), "zero offset allowed");
+                Check.False(CurveMath.IsPowerCapValid("in_out", 0, 1.5, 0), "combined cap needs a speed");
+                Check.False(CurveMath.IsPowerCapValid("in_out", 15, 0, 0), "combined cap needs an output");
+                Check.False(CurveMath.IsPowerCapValid("output", 15, 0.5, 1), "active output cap cannot be below offset");
+                Check.True(CurveMath.IsPowerCapValid("output", 15, 0, 1), "zero output disables cap");
+                Check.True(CurveMath.IsPowerCapValid("input", 15, 0.5, 1), "output cap ignored in input mode");
+                AssertPreview(DriverClient.SampleCurve(settings, 0, 20, "invalid"));
+
+                accel["Gain / Velocity"] = false;
+                accel["exponentPower"] = 1;
+                accel["scale"] = 0.1;
+                accel["Cap mode"] = "output";
+                cap["y"] = 0;
+                List<double> uncapped = DriverClient.SampleCurve(settings, 0, 20, "invalid");
+                AssertPreview(uncapped);
+                Check.Near(1, uncapped[50], "scale times speed at 10 counts/ms", 0.002);
+                Check.Near(2, uncapped[100], "scale times speed at 20 counts/ms", 0.002);
+
+                cap["y"] = 1.25;
+                List<double> capped = DriverClient.SampleCurve(settings, 0, 20, "invalid");
+                AssertPreview(capped);
+                Check.Near(1.25, capped[100], "output cap levels off the curve", 0.002);
+                accel["Cap mode"] = "in_out";
+                cap["y"] = 0;
+                Check.Throws<InvalidDataException>(() => DriverClient.SampleCurve(settings, 0, 20, "invalid"), "engine rejects zero combined cap");
+            });
+
+            Test.Run("Curve sampling rejects non-finite engine results", delegate
+            {
+                Check.Throws<ArithmeticException>(() => CurveMath.SamplePreview(40, speed => Double.NaN), "NaN");
+                Check.Throws<ArithmeticException>(() => CurveMath.SamplePreview(40, speed => Double.PositiveInfinity), "infinity");
+            });
+
             Test.Run("ParseNumber accepts dot and comma decimals and falls back on invalid input", delegate
             {
                 Check.Near(1.5, CurveMath.ParseNumber("1,5", -9), "comma decimal", 1e-12);
@@ -202,6 +281,37 @@ namespace RawAccelReimagined.Tests
                 Check.Equal(1, single.Count, "zero intervals");
                 Check.Near(0, single[0].X, "zero intervals x", 1e-12);
             });
+        }
+
+        private static CurveParameter Parameter(string mode, string key)
+        {
+            return CurveMath.GetModeParameters(mode).Single(field => field.Key == key);
+        }
+
+        private static JObject HorizontalCurve(JObject settings)
+        {
+            return (JObject)settings["profiles"][0]["Whole or horizontal accel parameters"];
+        }
+
+        private static JObject LoadCurveDefaults(string mode)
+        {
+            JObject settings = DriverClient.GetDefaultSettings();
+            JObject accel = HorizontalCurve(settings);
+            accel["mode"] = mode;
+            foreach (CurveParameter field in CurveMath.GetModeParameters(mode))
+            {
+                JObject values = field.IsCap ? (JObject)accel["Cap / Jump"] : accel;
+                Check.True(field.IsValid(field.DefaultValue), "valid default: " + field.Label);
+                Check.Near((double)values[field.Key], field.DefaultValue, "matches engine default: " + field.Label, 1e-12);
+            }
+            return settings;
+        }
+
+        private static void AssertPreview(List<double> values)
+        {
+            Check.Equal(101, values.Count, "preview sample count");
+            for (int i = 1; i < values.Count; i++)
+                Check.True(values[i] >= values[i - 1] - 0.002, "monotonic preview at sample " + i);
         }
     }
 }

@@ -38,6 +38,10 @@ namespace RawAccelModern
         private GCHandle rawInputBufferHandle;
         private readonly DriverClient driverClient;
         private long lastRawTimestamp;
+        private IntPtr lastPollingDevice;
+        private int pollingIntervalCount;
+        private double pollingIntervalTotal;
+        private int? measuredPollingRate;
         private long lastMarkerTimestamp;
         private double smoothedOutputSpeed;
         private double smoothedInputSpeed;
@@ -58,6 +62,11 @@ namespace RawAccelModern
         private Line mouseGuide;
         private Border mouseMarkerLabel;
         private WinForms.NotifyIcon trayIcon;
+        private WinForms.ToolStripMenuItem trayProfilesItem;
+        private GlobalHotkeyService globalHotkey;
+        private bool globalHotkeyEnabled;
+        private int globalHotkeyDigit = 1;
+        private bool quickProfileSwitchInProgress;
         private WinForms.ToolStripMenuItem trayOpenItem;
         private WinForms.ToolStripMenuItem trayExitItem;
         private bool allowApplicationExit;
@@ -142,6 +151,7 @@ namespace RawAccelModern
         public MainWindow()
         {
             InitializeComponent();
+            InitializeAdditionalCurveEditors();
             AppVersionText.Text = "v" + UpdateService.CurrentVersionText;
             InitializeTrayIcon();
             rootDirectory = FindRootDirectory();
@@ -171,9 +181,17 @@ namespace RawAccelModern
             trayOpenItem = new WinForms.ToolStripMenuItem("Open");
             trayOpenItem.Font = new Drawing.Font(trayOpenItem.Font, Drawing.FontStyle.Bold);
             trayOpenItem.Click += delegate { Dispatcher.BeginInvoke(new Action(ShowFromTray)); };
+            trayProfilesItem = new WinForms.ToolStripMenuItem("Quick profile switch");
+            menu.Opening += delegate
+            {
+                List<string> names = TrayProfileNames();
+                trayProfilesItem.Enabled = !quickProfileSwitchInProgress && names.Count > 0;
+                if (trayProfilesItem.Enabled) RefreshTrayProfiles(names);
+            };
             trayExitItem = new WinForms.ToolStripMenuItem("Close (disable acceleration)");
             trayExitItem.Click += delegate { Dispatcher.BeginInvoke(new Action(ExitFromTray)); };
             menu.Items.Add(trayOpenItem);
+            menu.Items.Add(trayProfilesItem);
             menu.Items.Add(new WinForms.ToolStripSeparator());
             menu.Items.Add(trayExitItem);
             trayIcon.ContextMenuStrip = menu;
@@ -182,6 +200,87 @@ namespace RawAccelModern
                 if (args.Button == WinForms.MouseButtons.Left)
                     Dispatcher.BeginInvoke(new Action(ShowFromTray));
             };
+        }
+
+        private List<string> TrayProfileNames()
+        {
+            JArray profiles = settings == null ? null : settings["profiles"] as JArray;
+            if (profiles == null) return new List<string>();
+            return profiles.OfType<JObject>().Select(profile => (string)profile["name"])
+                .Where(name => !String.IsNullOrWhiteSpace(name))
+                .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(name => name, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        private void RefreshTrayProfiles(List<string> names)
+        {
+            string active = ReadTrayActiveProfile();
+            UpdateTrayProfileTooltip(active);
+            foreach (WinForms.ToolStripItem item in trayProfilesItem.DropDownItems.Cast<WinForms.ToolStripItem>().ToArray())
+                item.Dispose();
+            trayProfilesItem.DropDownItems.Clear();
+            foreach (string name in names)
+            {
+                string profileName = name;
+                WinForms.ToolStripMenuItem item = new WinForms.ToolStripMenuItem(name.Replace("&", "&&"))
+                {
+                    Checked = String.Equals(active, name, StringComparison.OrdinalIgnoreCase)
+                };
+                item.Click += delegate { Dispatcher.BeginInvoke(new Action(async () => await SwitchTrayProfileAsync(profileName))); };
+                trayProfilesItem.DropDownItems.Add(item);
+            }
+        }
+
+        private static string ReadTrayActiveProfile(bool includeDisabled = false)
+        {
+            try { return DriverClient.GetActiveDefaultProfileName(includeDisabled); }
+            catch (Exception) { return null; }
+        }
+
+        private void UpdateTrayProfileTooltip(string active)
+        {
+            if (trayIcon == null) return;
+            string tooltip = String.IsNullOrEmpty(active) ? "Raw Accel Reimagined" : T("Active default profile:") + " " + active;
+            // WinForms NotifyIcon on .NET Framework limits the tooltip to 63 characters.
+            trayIcon.Text = tooltip.Length <= 63 ? tooltip : tooltip.Substring(0, 62) + "…";
+        }
+
+        private async Task SwitchTrayProfileAsync(string name)
+        {
+            if (quickProfileSwitchInProgress || allowApplicationExit || globalHotkey == null || !globalHotkey.CanSwitchProfiles ||
+                !TrayProfileNames().Contains(name)) return;
+
+            quickProfileSwitchInProgress = true;
+            try
+            {
+                JObject applied = await driverClient.SwitchDefaultProfileAsync(name, WriterBusyMessage,
+                    T("The original engine rejected the configuration."), T("writer.exe returned code {0}."));
+                string editing = ProfileBox.SelectedItem as string;
+                settings = applied;
+                loading = true;
+                try
+                {
+                    int selected = PopulateProfileSelector(editing);
+                    if (!String.Equals(editing, ProfileBox.SelectedItem as string, StringComparison.Ordinal)) LoadProfile(selected);
+                }
+                finally { loading = false; }
+                UpdateManagedProfileSource();
+                UpdateProfileAssignmentNotice();
+                SetAdvancedDriverStatus("Default profile switched", true);
+                UpdateTrayProfileTooltip(ReadTrayActiveProfile());
+                trayIcon.BalloonTipTitle = "Raw Accel Reimagined";
+                trayIcon.BalloonTipText = String.Format(T("Default profile set to \"{0}\"."), name);
+                trayIcon.BalloonTipIcon = WinForms.ToolTipIcon.Info;
+                trayIcon.ShowBalloonTip(2000);
+            }
+            catch (Exception ex)
+            {
+                SetAdvancedDriverStatus("Could not switch the default profile.", false);
+                trayIcon.BalloonTipTitle = T("Could not switch the default profile.");
+                trayIcon.BalloonTipText = ProfileErrorMessage(ex);
+                trayIcon.BalloonTipIcon = WinForms.ToolTipIcon.Warning;
+                trayIcon.ShowBalloonTip(3000);
+            }
+            finally { quickProfileSwitchInProgress = false; }
         }
 
         private string FindRootDirectory()
@@ -230,11 +329,16 @@ namespace RawAccelModern
         private void ApplyLanguage()
         {
             TranslateVisualTree(this);
+            System.Windows.Automation.AutomationProperties.SetName(HotkeyCombinationBox, T("Global shortcut combination"));
+            GenerateDiagnosticsButton.Content = DiagnosticText("Generate diagnostic report");
+            CopyDiagnosticsButton.Content = DiagnosticText("Copy report");
+            SaveDiagnosticsButton.Content = DiagnosticText("Save as .txt");
             UpdateVersionLabels();
             UpdateLastMoveText();
             if (ChartZoomInButton != null) ChartZoomInButton.ToolTip = T("Zoom In");
             if (ChartZoomOutButton != null) ChartZoomOutButton.ToolTip = T("Zoom Out");
             if (trayOpenItem != null) trayOpenItem.Text = currentLanguage == "pt-BR" ? "Abrir" : "Open";
+            if (trayProfilesItem != null) trayProfilesItem.Text = T("Quick profile switch");
             if (trayExitItem != null) trayExitItem.Text = currentLanguage == "pt-BR" ? "Fechar (desativar aceleração)" : "Close (disable acceleration)";
             DrawChart();
             UpdateCurveEditor();
@@ -498,6 +602,7 @@ namespace RawAccelModern
 
         private void StartUpdateInstaller(string packagePath, UpdateInfo update)
         {
+            EnsureDriverIdle();
             string installedUpdater = IOPath.Combine(rootDirectory, "RawAccelUpdater.exe");
             if (!File.Exists(installedUpdater))
                 throw new FileNotFoundException(currentLanguage == "pt-BR"
@@ -703,6 +808,7 @@ namespace RawAccelModern
                 OutputRateText.Text = " " + pollRate.ToString(CultureInfo.InvariantCulture) + " Hz";
                 InitializeLanguageSelector();
                 InitializeRawInput();
+                InitializeGlobalHotkey();
             }
             catch (Exception ex)
             {
@@ -724,10 +830,12 @@ namespace RawAccelModern
                 return;
             }
             base.OnClosing(e);
+            if (!e.Cancel && globalHotkey != null) globalHotkey.Unregister();
         }
 
         protected override void OnClosed(EventArgs e)
         {
+            if (globalHotkey != null) globalHotkey.Dispose();
             if (windowSource != null) windowSource.RemoveHook(WindowMessageHook);
             ReleaseRawInputBuffer();
             if (trayIcon != null)
@@ -783,6 +891,7 @@ namespace RawAccelModern
         {
             try
             {
+                EnsureDriverIdle();
                 if (trayIcon != null) trayIcon.Text = currentLanguage == "pt-BR" ? "Raw Accel - desativando..." : "Raw Accel - disabling...";
                 DriverClient.Deactivate();
                 allowApplicationExit = true;
@@ -804,6 +913,7 @@ namespace RawAccelModern
             windowSource = HwndSource.FromHwnd(handle);
             if (windowSource == null) throw new InvalidOperationException(T("Unable to connect the window to Raw Input."));
             windowSource.AddHook(WindowMessageHook);
+            globalHotkey = new GlobalHotkeyService(handle);
             RAWINPUTDEVICE[] devices = new RAWINPUTDEVICE[1];
             devices[0].usUsagePage = 0x01;
             devices[0].usUsage = 0x02;
@@ -816,6 +926,18 @@ namespace RawAccelModern
         private IntPtr WindowMessageHook(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
         {
             if (message == WM_INPUT) ProcessRawMouseInput(lParam);
+            if (message == GlobalHotkeyService.HotkeyMessage && globalHotkey != null && globalHotkey.MatchesMessage(wParam, lParam))
+            {
+                handled = true;
+                Dispatcher.BeginInvoke(new Action(async () =>
+                {
+                    if (quickProfileSwitchInProgress || allowApplicationExit || !globalHotkey.CanSwitchProfiles) return;
+                    string active = ReadTrayActiveProfile(true);
+                    string next = GlobalHotkeyService.NextProfile(TrayProfileNames(), active);
+                    if (next != null && !String.Equals(next, active, StringComparison.OrdinalIgnoreCase))
+                        await SwitchTrayProfileAsync(next);
+                }));
+            }
             return IntPtr.Zero;
         }
 
@@ -834,7 +956,8 @@ namespace RawAccelModern
             int dy = BitConverter.ToInt32(rawInputBuffer, offset + 16);
             uint extra = BitConverter.ToUInt32(rawInputBuffer, offset + 20);
             if (dx == 0 && dy == 0) return;
-            HandleMousePacket(dx, dy, extra);
+            IntPtr device = Marshal.ReadIntPtr(pointer, 2 * sizeof(uint));
+            HandleMousePacket(dx, dy, extra, device);
         }
 
         private void EnsureRawInputBuffer(int requiredSize)
@@ -851,16 +974,18 @@ namespace RawAccelModern
             rawInputBuffer = null;
         }
 
-        private void HandleMousePacket(int dx, int dy, uint extraInformation)
+        private void HandleMousePacket(int dx, int dy, uint extraInformation, IntPtr device)
         {
             long now = Stopwatch.GetTimestamp();
             if (lastRawTimestamp == 0)
             {
                 lastRawTimestamp = now;
+                lastPollingDevice = device;
                 return;
             }
             double elapsedMs = (now - lastRawTimestamp) * 1000.0 / Stopwatch.Frequency;
             lastRawTimestamp = now;
+            CapturePollingSample(device, elapsedMs);
             if (elapsedMs <= 0 || elapsedMs > 100) elapsedMs = 1000.0 / Math.Max(125, pollRate);
 
             double packetOutputSpeed = Math.Sqrt((double)dx * dx + (double)dy * dy) / elapsedMs;
@@ -896,6 +1021,24 @@ namespace RawAccelModern
             }
             hasMouseMarker = true;
             PositionMouseMarker();
+        }
+
+        private void CapturePollingSample(IntPtr device, double elapsedMs)
+        {
+            // The estimate uses consecutive movement packets from one device, before the graph's timing fallback.
+            if (device != lastPollingDevice || elapsedMs <= 0 || elapsedMs > 20)
+            {
+                lastPollingDevice = device;
+                pollingIntervalCount = 0;
+                pollingIntervalTotal = 0;
+                return;
+            }
+            pollingIntervalTotal += elapsedMs;
+            pollingIntervalCount++;
+            if (pollingIntervalCount < 32) return;
+            measuredPollingRate = (int)Math.Round(1000 * pollingIntervalCount / pollingIntervalTotal);
+            pollingIntervalCount = 0;
+            pollingIntervalTotal = 0;
         }
 
         private void UpdateLastMoveText()
@@ -949,6 +1092,13 @@ namespace RawAccelModern
             if (theme != null && ThemeManager.IsKnownTheme(theme.ToString())) currentTheme = theme.ToString();
             JToken autoUpdates = reimagined["AutoCheckUpdates"] ?? gui["AutoCheckUpdates"];
             if (autoUpdates != null && autoUpdates.Type == JTokenType.Boolean) autoCheckUpdates = autoUpdates.Value<bool>();
+            JToken hotkey = reimagined["GlobalProfileHotkey"];
+            int digit;
+            bool validHotkey = GlobalHotkeyService.TryParse(hotkey != null && hotkey.Type == JTokenType.String ? (string)hotkey : null, out digit);
+            if (validHotkey)
+                globalHotkeyDigit = digit;
+            JToken enabled = reimagined["GlobalProfileHotkeyEnabled"];
+            globalHotkeyEnabled = validHotkey && enabled != null && enabled.Type == JTokenType.Boolean && enabled.Value<bool>();
             double savedChartRange;
             if (TryReadJsonDouble(reimagined["LutChartViewRange"], out savedChartRange) && savedChartRange >= 0 && savedChartRange <= 1000)
                 manualLutChartInputMaximum = savedChartRange;
@@ -960,30 +1110,82 @@ namespace RawAccelModern
             if (!hasReimaginedPreferences && (language != null || ignored != null || theme != null)) SaveReimaginedPreferences();
         }
 
+        private void InitializeGlobalHotkey()
+        {
+            HotkeyCombinationBox.Items.Clear();
+            for (int digit = 1; digit <= 9; digit++) HotkeyCombinationBox.Items.Add(GlobalHotkeyService.Format(digit));
+            HotkeyCombinationBox.SelectedIndex = globalHotkeyDigit - 1;
+            EnableGlobalHotkeyCheck.IsChecked = globalHotkeyEnabled;
+            if (!globalHotkeyEnabled) HotkeyStatus.Text = T("Global shortcut disabled");
+            else HotkeyStatus.Text = globalHotkey.TryRegister(globalHotkeyDigit)
+                ? T("Global shortcut registered") : T("Windows could not register this shortcut. It may already be in use.");
+        }
+
+        private void SaveGlobalHotkey_Click(object sender, RoutedEventArgs e)
+        {
+            int digit;
+            bool enabled = EnableGlobalHotkeyCheck.IsChecked == true;
+            if (globalHotkey == null || !GlobalHotkeyService.TryParse(HotkeyCombinationBox.SelectedItem as string, out digit) ||
+                (enabled && !globalHotkey.TryRegister(digit)))
+            {
+                HotkeyStatus.Text = T("Windows could not register this shortcut. It may already be in use.");
+                return;
+            }
+
+            bool previousEnabled = globalHotkeyEnabled;
+            int previousDigit = globalHotkeyDigit;
+            if (!enabled) globalHotkey.Unregister();
+            globalHotkeyEnabled = enabled;
+            globalHotkeyDigit = digit;
+            try
+            {
+                SaveReimaginedPreferences();
+                HotkeyStatus.Text = T(enabled ? "Global shortcut registered" : "Global shortcut disabled");
+            }
+            catch (Exception)
+            {
+                globalHotkeyEnabled = previousEnabled;
+                globalHotkeyDigit = previousDigit;
+                globalHotkey.Unregister();
+                if (previousEnabled) globalHotkey.TryRegister(previousDigit);
+                HotkeyStatus.Text = T("Could not save the global shortcut.");
+            }
+        }
+
+        private void EnsureDriverIdle()
+        {
+            if (quickProfileSwitchInProgress) throw new InvalidOperationException(WriterBusyMessage);
+            driverClient.EnsureWriterIdle(WriterBusyMessage);
+        }
+
         private void LoadSettings(string profileToSelect)
         {
             loading = true;
             try
             {
                 settings = ReadSettingsWithRecovery();
-                JArray profiles = settings["profiles"] as JArray;
-                if (profiles == null || profiles.Count == 0) throw new InvalidDataException(T("No profiles were found in settings.json."));
-
-                ProfileBox.Items.Clear();
-                int selected = 0;
-                for (int i = 0; i < profiles.Count; i++)
-                {
-                    string name = profiles[i]["name"] == null ? "Profile " + (i + 1) : profiles[i]["name"].ToString();
-                    ProfileBox.Items.Add(name);
-                    if (!String.IsNullOrEmpty(profileToSelect) && name == profileToSelect) selected = i;
-                }
-                ProfileBox.SelectedIndex = selected;
-                LoadProfile(selected);
+                LoadProfile(PopulateProfileSelector(profileToSelect));
             }
             finally
             {
                 loading = false;
             }
+        }
+
+        private int PopulateProfileSelector(string profileToSelect)
+        {
+            JArray profiles = settings["profiles"] as JArray;
+            if (profiles == null || profiles.Count == 0) throw new InvalidDataException(T("No profiles were found in settings.json."));
+            ProfileBox.Items.Clear();
+            int selected = 0;
+            for (int i = 0; i < profiles.Count; i++)
+            {
+                string name = profiles[i]["name"] == null ? "Profile " + (i + 1) : profiles[i]["name"].ToString();
+                ProfileBox.Items.Add(name);
+                if (name == profileToSelect) selected = i;
+            }
+            ProfileBox.SelectedIndex = selected;
+            return selected;
         }
 
         private JObject ReadSettingsWithRecovery()
@@ -1049,6 +1251,7 @@ namespace RawAccelModern
             SelectClassicCapMode(accel == null || accel["Cap mode"] == null ? "output" : accel["Cap mode"].ToString());
 
             string mode = accel == null || accel["mode"] == null ? "natural" : accel["mode"].ToString();
+            LoadAdditionalCurveValues(accel, mode);
             LoadLutWorkingPoints(accel, mode, profile["name"] == null ? null : profile["name"].ToString());
             SelectMode(mode);
             UpdateCurveEditor();
@@ -1164,22 +1367,27 @@ namespace RawAccelModern
 
         private void SelectClassicCapMode(string mode)
         {
-            if (ClassicCapModeBox == null) return;
-            for (int index = 0; index < ClassicCapModeBox.Items.Count; index++)
+            SelectCapMode(ClassicCapModeBox, mode);
+        }
+
+        private static void SelectCapMode(ComboBox box, string mode)
+        {
+            if (box == null) return;
+            for (int index = 0; index < box.Items.Count; index++)
             {
-                ComboBoxItem item = ClassicCapModeBox.Items[index] as ComboBoxItem;
+                ComboBoxItem item = box.Items[index] as ComboBoxItem;
                 if (item != null && String.Equals(Convert.ToString(item.Tag), mode, StringComparison.OrdinalIgnoreCase))
                 {
-                    ClassicCapModeBox.SelectedIndex = index;
+                    box.SelectedIndex = index;
                     return;
                 }
             }
-            ClassicCapModeBox.SelectedIndex = 2;
+            box.SelectedIndex = 2;
         }
 
-        private string SelectedClassicCapMode()
+        private static string SelectedCapMode(ComboBox box)
         {
-            ComboBoxItem item = ClassicCapModeBox == null ? null : ClassicCapModeBox.SelectedItem as ComboBoxItem;
+            ComboBoxItem item = box == null ? null : box.SelectedItem as ComboBoxItem;
             string value = item == null ? null : Convert.ToString(item.Tag);
             return String.IsNullOrEmpty(value) ? "output" : value;
         }
@@ -1211,57 +1419,36 @@ namespace RawAccelModern
             if (String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase) && lutWorkingPoints.Count < 2)
                 InitializeIdentityLutPoints();
             UpdateCurveEditor();
-            if (!loading && settings != null && IsLoaded) DrawChart();
+            if (!loading && settings != null && IsLoaded)
+            {
+                if (additionalCurveEditors.ContainsKey(SelectedMode())) MarkCurvePendingAndRedraw();
+                else DrawChart();
+            }
         }
 
         private void UpdateCurveEditor()
         {
-            if (CurveParametersCard == null || ClassicParametersCard == null || CurveModeNotice == null || LutEditorCard == null || ModeBox == null) return;
+            if (CurveParametersCard == null || ClassicParametersCard == null || CurveModeNotice == null
+                || LutEditorCard == null || AdditionalCurveCard == null || ModeBox == null) return;
             string mode = SelectedMode();
-            if (String.Equals(mode, "natural", StringComparison.OrdinalIgnoreCase))
+            CurveParametersCard.Visibility = mode == "natural" ? Visibility.Visible : Visibility.Collapsed;
+            ClassicParametersCard.Visibility = mode == "classic" ? Visibility.Visible : Visibility.Collapsed;
+            LutEditorCard.Visibility = mode == "lut" ? Visibility.Visible : Visibility.Collapsed;
+            CurveModeNotice.Visibility = mode == "noaccel" ? Visibility.Visible : Visibility.Collapsed;
+            bool additionalEditor = ShowAdditionalCurveEditor(mode);
+            if (mode == "lut") UpdateLutPointsDisplay();
+            if (CurveDragHint == null) return;
+            string hint = "Convert this curve to LUT for free editing";
+            switch (mode)
             {
-                CurveParametersCard.Visibility = Visibility.Visible;
-                ClassicParametersCard.Visibility = Visibility.Collapsed;
-                CurveModeNotice.Visibility = Visibility.Collapsed;
-                LutEditorCard.Visibility = Visibility.Collapsed;
-                CurveParameterTitle.Text = T("Natural Curve Parameters");
-                CurveParameterDescription.Text = T("Smooth progressive curve with a configurable start, rise and ceiling");
-                if (CurveDragHint != null) CurveDragHint.Text = T("Drag Natural handles, then press Save & Apply");
-                return;
+                case "natural": hint = "Drag Natural handles, then press Save & Apply"; break;
+                case "classic": hint = "Drag Classic handles, then press Save & Apply"; break;
+                case "lut": hint = "Drag LUT points freely, then press Save & Apply"; break;
+                default:
+                    if (additionalEditor) hint = "Edit the curve parameters, then press Save & Apply";
+                    break;
             }
-
-            if (String.Equals(mode, "classic", StringComparison.OrdinalIgnoreCase))
-            {
-                CurveParametersCard.Visibility = Visibility.Collapsed;
-                ClassicParametersCard.Visibility = Visibility.Visible;
-                CurveModeNotice.Visibility = Visibility.Collapsed;
-                LutEditorCard.Visibility = Visibility.Collapsed;
-                if (CurveDragHint != null) CurveDragHint.Text = T("Drag Classic handles, then press Save & Apply");
-                return;
-            }
-
-            CurveParametersCard.Visibility = Visibility.Collapsed;
-            ClassicParametersCard.Visibility = Visibility.Collapsed;
-            LutEditorCard.Visibility = String.Equals(mode, "lut", StringComparison.OrdinalIgnoreCase) ? Visibility.Visible : Visibility.Collapsed;
-            CurveModeNotice.Visibility = String.Equals(mode, "lut", StringComparison.OrdinalIgnoreCase) ? Visibility.Collapsed : Visibility.Visible;
-            if (String.Equals(mode, "lut", StringComparison.OrdinalIgnoreCase))
-            {
-                if (CurveDragHint != null) CurveDragHint.Text = T("Drag LUT points freely, then press Save & Apply");
-                UpdateLutPointsDisplay();
-                return;
-            }
-            if (CurveDragHint != null) CurveDragHint.Text = T("Convert this curve to LUT for free editing");
-            if (String.Equals(mode, "noaccel", StringComparison.OrdinalIgnoreCase))
-            {
-                CurveModeNoticeTitle.Text = T("No acceleration parameters");
-                CurveModeNoticeText.Text = T("No Accel uses only the base sensitivity and directional settings. Curve parameters are not applied.");
-                return;
-            }
-
-            ComboBoxItem item = ModeBox.SelectedItem as ComboBoxItem;
-            string displayName = item == null ? mode : Convert.ToString(item.Content);
-            CurveModeNoticeTitle.Text = T("Mode-specific editor pending") + ": " + displayName;
-            CurveModeNoticeText.Text = T("Existing parameters are preserved when applying. A dedicated editor will be added in a separate tested stage.");
+            CurveDragHint.Text = T(hint);
         }
 
         private void LoadLutWorkingPoints(JObject accel, string mode, string profileName)
@@ -1610,7 +1797,13 @@ namespace RawAccelModern
             if (Double.TryParse((box.Text ?? String.Empty).Trim().Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value))
                 box.Text = (box == DeviceDpiBox || box == DevicePollRateBox)
                     ? value.ToString("0", CultureInfo.InvariantCulture)
-                    : (box == ClassicAccelerationBox ? FormatFlexibleNumber(value) : FormatNumber(value));
+                    : (box.Tag is CurveParameter ? value.ToString("R", CultureInfo.InvariantCulture)
+                        : box == ClassicAccelerationBox ? FormatFlexibleNumber(value) : FormatNumber(value));
+            if (box.Tag is CurveParameter && !loading && IsLoaded && settings != null)
+            {
+                MarkCurvePendingAndRedraw();
+                return;
+            }
             if (IsLoaded && settings != null) DrawChart();
         }
 
@@ -1686,6 +1879,8 @@ namespace RawAccelModern
             preferences["AutoCheckUpdates"] = autoCheckUpdates;
             preferences["LutChartViewRange"] = manualLutChartInputMaximum;
             preferences["IgnoredDeviceIds"] = new JArray(ignoredDeviceIds.OrderBy(id => id, StringComparer.OrdinalIgnoreCase));
+            preferences["GlobalProfileHotkeyEnabled"] = globalHotkeyEnabled;
+            preferences["GlobalProfileHotkey"] = GlobalHotkeyService.Format(globalHotkeyDigit);
             SettingsStore.WriteTextAtomically(path, preferences.ToString(Formatting.None));
         }
 
@@ -1963,7 +2158,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
                 if (!ProfileService.SetDeviceAssociation(edited, device.DevicePath, device.DisplayName, profileName, removeAssociation))
                 {
@@ -2080,7 +2275,7 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 if (String.IsNullOrWhiteSpace(previousProfile))
                     throw new InvalidDataException(T("The selected profile was not found."));
 
@@ -2140,7 +2335,7 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
                 string replacementName = ReplacementProfileBox.SelectedItem == null ? null : ReplacementProfileBox.SelectedItem.ToString();
                 string deletedName;
@@ -2192,45 +2387,46 @@ namespace RawAccelModern
 
         private void ExportProfile_Click(object sender, RoutedEventArgs e)
         {
+            ExportProfiles(ProfileBox.SelectedIndex);
+        }
+
+        private void ExportAllProfiles_Click(object sender, RoutedEventArgs e)
+        {
+            ExportProfiles(null);
+        }
+
+        private void ExportProfiles(int? selectedIndex)
+        {
             try
             {
-                JArray profiles = settings == null ? null : settings["profiles"] as JArray;
-                int index = ProfileBox.SelectedIndex;
-                if (profiles == null || index < 0 || index >= profiles.Count)
-                    throw new InvalidDataException(T("The selected profile was not found."));
-                JObject selectedProfile = profiles[index] as JObject;
-                if (selectedProfile == null || selectedProfile["name"] == null)
-                    throw new InvalidDataException(T("The selected profile was not found."));
-
-                string profileName = selectedProfile["name"].ToString();
+                string profileName;
+                string exported = ProfileService.ExportProfiles(settings, selectedIndex, out profileName);
                 SaveFileDialog dialog = new SaveFileDialog
                 {
-                    Title = T("Export Selected"),
-                    Filter = "Raw Accel Reimagined Profile (*.rawaccel-profile.json)|*.rawaccel-profile.json|JSON (*.json)|*.json",
-                    DefaultExt = ".rawaccel-profile.json",
+                    Title = T(selectedIndex.HasValue ? "Export Selected" : "Export All Profiles"),
+                    Filter = T("JSON files (*.json)") + "|*.json",
+                    DefaultExt = ".json",
                     AddExtension = true,
                     OverwritePrompt = true,
-                    FileName = ProfileService.MakeSafeFileName(profileName) + ".rawaccel-profile.json"
+                    FileName = selectedIndex.HasValue
+                        ? ProfileService.MakeSafeFileName(profileName) + ".rawaccel-profile.json"
+                        : "RawAccelReimagined.profiles.json"
                 };
                 if (dialog.ShowDialog(this) != true) return;
-
-                JObject exported = new JObject();
-                exported["format"] = "RawAccelReimagined.Profile";
-                exported["formatVersion"] = 1;
-                exported["rawAccelVersion"] = settings["version"] == null ? "unknown" : settings["version"].ToString();
-                exported["exportedAtUtc"] = DateTime.UtcNow.ToString("o", CultureInfo.InvariantCulture);
-                exported["profile"] = selectedProfile.DeepClone();
-                File.WriteAllText(dialog.FileName, exported.ToString(Formatting.Indented));
-                SetAdvancedDriverStatus("Profile exported", true);
-                string message = currentLanguage == "pt-BR"
-                    ? "Perfil \"" + profileName + "\" exportado para:\n" + dialog.FileName
-                    : "Profile \"" + profileName + "\" exported to:\n" + dialog.FileName;
+                if (String.Equals(IOPath.GetFullPath(dialog.FileName), settingsPath, StringComparison.OrdinalIgnoreCase))
+                    throw new ProfileRuleException("Export cannot overwrite the application's settings.json.");
+                File.WriteAllText(dialog.FileName, exported);
+                SetAdvancedDriverStatus(selectedIndex.HasValue ? "Profile exported" : "Profiles exported", true);
+                string message = selectedIndex.HasValue
+                    ? String.Format(T("Profile \"{0}\" exported to:"), profileName)
+                    : T("Profiles exported to:");
+                message += "\n" + dialog.FileName;
                 MessageBox.Show(this, message, T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception ex)
             {
                 SetAdvancedDriverStatus("Profile export failed", false);
-                MessageBox.Show(this, ex.Message, T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                MessageBox.Show(this, ProfileErrorMessage(ex), T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -2240,44 +2436,40 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 OpenFileDialog dialog = new OpenFileDialog
                 {
                     Title = T("Import Profile"),
-                    Filter = "Raw Accel Reimagined Profile (*.rawaccel-profile.json)|*.rawaccel-profile.json|JSON (*.json)|*.json",
-                    DefaultExt = ".rawaccel-profile.json",
+                    Filter = T("JSON files (*.json)") + "|*.json",
+                    DefaultExt = ".json",
                     CheckFileExists = true,
                     Multiselect = false
                 };
                 if (dialog.ShowDialog(this) != true) return;
-                FileInfo importedInfo = new FileInfo(dialog.FileName);
-                if (!importedInfo.Exists || importedInfo.Length <= 0 || importedInfo.Length > 2 * 1024 * 1024)
-                    throw new InvalidDataException(T("Unsupported profile file."));
+                EnsureDriverIdle();
+                string json = ProfileService.ReadProfileFile(dialog.FileName);
+                string currentSettings = File.ReadAllText(settingsPath);
+                ProfileImport import = ProfileService.PrepareImport(JObject.Parse(currentSettings), json, NewProfileNameBox.Text,
+                    candidate => DriverClient.ValidateSettings(candidate, T("The original engine rejected the configuration.")));
 
-                JObject importedFile = JObject.Parse(File.ReadAllText(dialog.FileName));
-                JObject importedProfile = ProfileService.ReadImportedProfile(importedFile);
-                JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
-                string originalName;
-                string targetName = ProfileService.ImportProfile(edited, importedProfile, NewProfileNameBox.Text, out originalName);
-
-                DriverClient.ValidateSettings(edited, T("The original engine rejected the configuration."));
-
-                string sourceVersion = importedFile["rawAccelVersion"] == null ? "unknown" : importedFile["rawAccelVersion"].ToString();
-                string renameNote = String.Equals(originalName, targetName, StringComparison.Ordinal)
-                    ? String.Empty
-                    : (currentLanguage == "pt-BR" ? "\nNome no arquivo: \"" + originalName + "\"." : "\nName in file: \"" + originalName + "\".");
-                string confirmation = currentLanguage == "pt-BR"
-                    ? "Importar o perfil \"" + targetName + "\"?\nVersão Raw Accel do arquivo: " + sourceVersion + "." + renameNote + "\n\nNenhum dispositivo será importado."
-                    : "Import profile \"" + targetName + "\"?\nRaw Accel version in file: " + sourceVersion + "." + renameNote + "\n\nNo devices will be imported.";
+                string targetName = import.Names[0];
+                string question = import.Names.Count == 1
+                    ? String.Format(T("Import profile \"{0}\"?"), targetName)
+                    : String.Format(T("Import {0} profiles?"), import.Names.Count);
+                string confirmation = question + "\n" + String.Format(T("Raw Accel version in file: {0}."), import.SourceVersion) +
+                    "\n\n" + T("Existing profiles will not be overwritten. No devices will be imported.");
                 if (MessageBox.Show(this, confirmation, T("Profile Management"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes)
                     return;
 
+                EnsureDriverIdle();
+                if (!String.Equals(File.ReadAllText(settingsPath), currentSettings, StringComparison.Ordinal))
+                    throw new ProfileRuleException("Settings changed during import. Please try again.");
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
-                backupPath = IOPath.Combine(backupDirectory, "profile-import-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
-                File.Copy(settingsPath, backupPath, false);
-                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
-                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                string newBackup = IOPath.Combine(backupDirectory, "profile-import-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
+                File.Copy(settingsPath, newBackup, false);
+                backupPath = newBackup;
+                SettingsStore.WriteTextAtomically(settingsPath, import.Settings.ToString(Formatting.Indented));
                 int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
                 DriverClient.CheckWriterExitCode(exitCode, "writer.exe returned code {0}.");
 
@@ -2285,9 +2477,10 @@ namespace RawAccelModern
                 LoadSettings(targetName);
                 LoadAdvancedSettings();
                 RefreshConnectedDevices();
-                SetAdvancedDriverStatus("Profile imported", true);
+                SetAdvancedDriverStatus(import.Names.Count == 1 ? "Profile imported" : "Profiles imported", true);
                 DriverStatus.Text = T("Active");
                 DriverStatus.Foreground = new SolidColorBrush(Color.FromRgb(32, 197, 107));
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
             }
             catch (Exception ex)
             {
@@ -2295,10 +2488,10 @@ namespace RawAccelModern
                 {
                     File.Copy(backupPath, settingsPath, true);
                     try { driverClient.WriteSettings(); } catch { }
+                    LoadSettings(previousProfile);
+                    LoadAdvancedSettings();
+                    RefreshConnectedDevices();
                 }
-                if (File.Exists(settingsPath)) LoadSettings(previousProfile);
-                LoadAdvancedSettings();
-                RefreshConnectedDevices();
                 SetAdvancedDriverStatus("Profile import failed", false);
                 MessageBox.Show(this, ProfileErrorMessage(ex), T("Profile Management"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
@@ -2310,7 +2503,7 @@ namespace RawAccelModern
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 string newName = ProfileService.NormalizeName(NewProfileNameBox.Text);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
                 int? sourceIndex = duplicateSelected ? Math.Max(0, ProfileBox.SelectedIndex) : (int?)null;
@@ -2349,7 +2542,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 int dpi = ReadWholeNumber(DeviceDpiBox, "Mouse DPI");
                 int pollingRate = ReadWholeNumber(DevicePollRateBox, "Polling Rate");
                 if (dpi < 0 || (dpi > 0 && dpi < 50) || dpi > 100000)
@@ -2404,7 +2597,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 double inputSmoothing = ReadNumber(InputSmoothingBox, "Input Smoothing (ms)");
                 double sensitivitySmoothing = ReadNumber(SensitivitySmoothingBox, "Sensitivity Smoothing (ms)");
                 double outputSmoothing = ReadNumber(OutputSmoothingBox, "Output Smoothing (ms)");
@@ -2468,7 +2661,7 @@ namespace RawAccelModern
             string backupPath = null;
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 double leftRightRatio = ReadNumber(AxisLeftRightBox, "Left / Right Ratio");
                 double upDownRatio = ReadNumber(AxisUpDownBox, "Up / Down Ratio");
                 double angleSnapping = ReadNumber(AxisSnapBox, "Angle Snapping (degrees)");
@@ -2543,7 +2736,7 @@ namespace RawAccelModern
         {
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 int exitCode = await driverClient.WriteSettingsAsync(WriterBusyMessage);
                 DriverClient.CheckWriterExitCode(exitCode, "writer.exe retornou o código {0}.");
                 SetAdvancedDriverStatus("Connected — saved configuration reapplied", true);
@@ -2561,7 +2754,9 @@ namespace RawAccelModern
         {
             try
             {
+                EnsureDriverIdle();
                 DriverClient.Deactivate();
+                UpdateTrayProfileTooltip(null);
                 SetAdvancedDriverStatus("Connected — acceleration disabled", true);
                 DriverStatus.Text = T("Disabled");
                 DriverStatus.Foreground = new SolidColorBrush(Color.FromRgb(255, 188, 82));
@@ -2616,7 +2811,7 @@ namespace RawAccelModern
                 }
                 cap["x"] = capInput;
                 cap["y"] = capOutput;
-                accel["Cap mode"] = SelectedClassicCapMode();
+                accel["Cap mode"] = SelectedCapMode(ClassicCapModeBox);
             }
             else if (String.Equals(selectedMode, "lut", StringComparison.OrdinalIgnoreCase))
             {
@@ -2630,6 +2825,7 @@ namespace RawAccelModern
                 }
                 accel["data"] = data;
             }
+            else WriteAdditionalCurveValues(accel, selectedMode);
             if (domain != null) domain["y"] = ReadNumber(AnisotropyBox, "Anisotropy");
             if (range != null) range["y"] = ReadNumber(VerticalRangeBox, "Vertical Accel Strength");
             return edited;
@@ -2639,7 +2835,7 @@ namespace RawAccelModern
         {
             try
             {
-                driverClient.EnsureWriterIdle(WriterBusyMessage);
+                EnsureDriverIdle();
                 bool applyingLut = String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase);
                 if (applyingLut && !TryUseTypedLutPoints(false))
                     throw new InvalidDataException(T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order."));
@@ -2649,7 +2845,11 @@ namespace RawAccelModern
                 int appliedLutSelection = selectedLutPointIndex;
                 int appliedProfileIndex = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
                 JObject edited = CreateEditedSettings();
-                DriverClient.ValidateSettings(edited, T("The configuration was rejected by the original Raw Accel engine."));
+                string rejection = T("The configuration was rejected by the original Raw Accel engine.");
+                if (additionalCurveEditors.ContainsKey(SelectedMode()))
+                    SampleEditedCurve(edited, appliedProfileIndex, GetChartInputMaximum());
+                else
+                    DriverClient.ValidateSettings(edited, rejection);
                 string backupDirectory = IOPath.Combine(rootDirectory, "backups", "modern-ui");
                 Directory.CreateDirectory(backupDirectory);
                 string backupPath = IOPath.Combine(backupDirectory, "settings-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json");
@@ -2941,7 +3141,14 @@ namespace RawAccelModern
             if (settings == null) return;
             if (MessageBox.Show(this, T("The current curve will be converted to LUT points. Its shape will be preserved approximately, but the original mathematical mode will be replaced. Continue?"),
                 T("Free Edit Conversion"), MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
-            List<double> sampled = CalculateCurve(DefaultChartInputMaximum);
+            IList<double> sampled;
+            try { sampled = CalculateCurve(DefaultChartInputMaximum); }
+            catch (Exception)
+            {
+                MessageBox.Show(this, T("Curve preview unavailable. Check the curve parameters."),
+                    T("Free Edit Conversion"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                return;
+            }
             if (sampled == null || sampled.Count < 2) return;
             double sensitivity = Math.Max(0.0001, ParseOrDefault(SensBox.Text, 1));
             PushLutUndoState();
@@ -3138,7 +3345,7 @@ namespace RawAccelModern
             }
             else if (activeCurveHandle == "classic-cap")
             {
-                string capMode = SelectedClassicCapMode();
+                string capMode = SelectedCapMode(ClassicCapModeBox);
                 double horizontalTravel = position.X - curveDragStart.X;
                 double verticalTravel = position.Y - curveDragStart.Y;
                 double capInput = Math.Max(0.01, Math.Min(40, curveDragStartValue + horizontalTravel / chartPlotWidth * 40.0));
@@ -3180,12 +3387,21 @@ namespace RawAccelModern
             if (!IsLoaded || ChartCanvas.ActualWidth < 200 || ChartCanvas.ActualHeight < 150 || settings == null) return;
             ChartCanvas.Children.Clear();
             chartXMax = GetChartInputMaximum();
-            List<double> values = CalculateCurve(chartXMax);
-            if (values.Count == 0) return;
-            displayedCurve = values;
             mouseMarker = null;
             mouseGuide = null;
             mouseMarkerLabel = null;
+            List<double> values;
+            try { values = CalculateCurve(chartXMax); }
+            catch (Exception)
+            {
+                displayedCurve.Clear();
+                StatOutput.Text = StatX.Text = StatY.Text = "—";
+                AddLabel(T("Curve preview unavailable. Check the curve parameters."),
+                    10, 30, ChartCanvas.ActualWidth - 20, TextAlignment.Center, "#DCE6F4");
+                ApplyThemeToVisualTree(ChartCanvas);
+                return;
+            }
+            displayedCurve = values;
 
             double width = ChartCanvas.ActualWidth;
             double height = ChartCanvas.ActualHeight;
@@ -3278,7 +3494,7 @@ namespace RawAccelModern
             double rateInput = Math.Min(39, offset + Math.Max(2, remaining * 0.28));
             double exponentInput = Math.Min(39.5, offset + Math.Max(5, remaining * 0.62));
             double capInput = Math.Max(0.01, Math.Min(40, ParseOrDefault(ClassicCapInputBox.Text, 15)));
-            string capMode = SelectedClassicCapMode();
+            string capMode = SelectedCapMode(ClassicCapModeBox);
             if (String.Equals(capMode, "output", StringComparison.OrdinalIgnoreCase))
             {
                 double sensitivity = Math.Max(0.0001, ParseOrDefault(SensBox.Text, 1));
@@ -3496,27 +3712,34 @@ namespace RawAccelModern
 
         private List<double> CalculateCurve(double maximumInputSpeed)
         {
-            List<double> values = new List<double>();
             try
             {
                 JObject edited = CreateEditedSettings();
                 int index = ProfileBox.SelectedIndex < 0 ? 0 : ProfileBox.SelectedIndex;
-                DriverClient.SampleCurve(edited, index, maximumInputSpeed, values);
+                return SampleEditedCurve(edited, index, maximumInputSpeed);
             }
             catch
             {
+                if (additionalCurveEditors.ContainsKey(SelectedMode())) throw;
                 double sens = ParseOrDefault(SensBox.Text, 1);
                 double offset = ParseOrDefault(OffsetBox.Text, 0);
-                double decay = Math.Max(0.01, ParseOrDefault(DecayBox.Text, 1));
-                double limit = Math.Max(0, ParseOrDefault(LimitBox.Text, 1));
-                for (int i = 0; i <= 100; i++)
-                {
-                    double speed = maximumInputSpeed * i / 100.0;
-                    double rise = speed <= offset ? 0 : (1.0 - Math.Exp(-(speed - offset) * decay / 22.0));
-                    values.Add(sens * (1.0 + rise * limit / 2.0));
-                }
+                double decay = ParseOrDefault(DecayBox.Text, 1);
+                double limit = ParseOrDefault(LimitBox.Text, 1);
+                return CurveMath.SampleNaturalFallback(maximumInputSpeed, sens, offset, decay, limit);
             }
-            return values;
+        }
+
+        private List<double> SampleEditedCurve(JObject edited, int index, double maximumInputSpeed)
+        {
+            try
+            {
+                return DriverClient.SampleCurve(edited, index, maximumInputSpeed,
+                    T("The configuration was rejected by the original Raw Accel engine."));
+            }
+            catch (ArithmeticException ex)
+            {
+                throw new InvalidDataException(T("Curve preview unavailable. Check the curve parameters."), ex);
+            }
         }
 
         private static double ParseOrDefault(string text, double fallback)
@@ -3586,12 +3809,93 @@ namespace RawAccelModern
             ShowHelpDocument(T("Frequently Asked Questions"), BuildFaqContent());
         }
 
-        private void ShowHelpDocument(string title, string content)
+        private async void GenerateDiagnostics_Click(object sender, RoutedEventArgs e)
+        {
+            GenerateDiagnosticsButton.IsEnabled = false;
+            DiagnosticsSnapshot snapshot = new DiagnosticsSnapshot
+            {
+                ApplicationVersion = UpdateService.CurrentVersionText,
+                ConfigurationStatus = DriverStatus.Text,
+                PollingRate = measuredPollingRate
+            };
+            string language = currentLanguage;
+            try
+            {
+                string report = await Task.Run(() =>
+                {
+                    driverClient.ReadDiagnostics(snapshot);
+                    return DiagnosticsService.CreateReport(snapshot, CrashReporter.CrashLogPath,
+                        text => Localization.TranslateDiagnostic(text, language));
+                });
+                ShowHelpDocument(DiagnosticText("Driver and system diagnostics"), report, true);
+            }
+            catch (Exception)
+            {
+                MessageBox.Show(this, DiagnosticText("Could not generate the diagnostic report."), DiagnosticText("Driver and system diagnostics"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                GenerateDiagnosticsButton.IsEnabled = true;
+            }
+        }
+
+        private void CopyDiagnostics_Click(object sender, RoutedEventArgs e)
+        {
+            try
+            {
+                Clipboard.SetText(HelpDocumentContent.Text);
+                HelpDocumentFooter.Text = DiagnosticText("Diagnostic report copied.");
+            }
+            catch (ExternalException)
+            {
+                MessageBox.Show(this, DiagnosticText("Could not copy the diagnostic report."), DiagnosticText("Driver and system diagnostics"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        private void SaveDiagnostics_Click(object sender, RoutedEventArgs e)
+        {
+            SaveFileDialog dialog = new SaveFileDialog
+            {
+                Title = DiagnosticText("Save diagnostic report"),
+                Filter = DiagnosticText("Text files (*.txt)") + "|*.txt",
+                FileName = "RawAccelReimagined-diagnostics.txt",
+                DefaultExt = ".txt",
+                AddExtension = true,
+                OverwritePrompt = true
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            try
+            {
+                File.WriteAllText(dialog.FileName, HelpDocumentContent.Text);
+                HelpDocumentFooter.Text = DiagnosticText("Diagnostic report saved.");
+            }
+            catch (Exception)
+            {
+                MessageBox.Show(this, DiagnosticText("Could not save the diagnostic report."), DiagnosticText("Driver and system diagnostics"),
+                    MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+        }
+
+        private string DiagnosticText(string english)
+        {
+            return Localization.TranslateDiagnostic(english, currentLanguage);
+        }
+
+        private void ShowHelpDocument(string title, string content, bool diagnostics = false)
         {
             HelpDocumentTitle.Text = title;
-            HelpDocumentSubtitle.Text = T("Built-in documentation") + " • Raw Accel Reimagined " + UpdateService.CurrentVersionText;
+            HelpDocumentSubtitle.Text = diagnostics
+                ? "Raw Accel Reimagined " + UpdateService.CurrentVersionText
+                : T("Built-in documentation") + " • Raw Accel Reimagined " + UpdateService.CurrentVersionText;
             HelpDocumentLanguage.Text = currentLanguage == "pt-BR" ? "Português" : "English";
             HelpDocumentContent.Text = content;
+            HelpDocumentFooter.Text = diagnostics ? DiagnosticText("Review the report before sharing it.")
+                : T("This viewer keeps the documentation inside the application.");
+            CopyDiagnosticsButton.Visibility = diagnostics ? Visibility.Visible : Visibility.Collapsed;
+            SaveDiagnosticsButton.Visibility = diagnostics ? Visibility.Visible : Visibility.Collapsed;
+            CloseHelpDocumentButton.Content = diagnostics ? DiagnosticText("Close report") : T("Close Guide");
             HelpDocumentOverlay.Visibility = Visibility.Visible;
             HelpDocumentScroll.ScrollToTop();
             CloseHelpDocumentButton.Focus();

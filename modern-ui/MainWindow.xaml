@@ -360,8 +360,16 @@
 
             <Border x:Name="CurveModeNotice" Style="{StaticResource Card}" Visibility="Collapsed">
               <StackPanel>
-                <TextBlock x:Name="CurveModeNoticeTitle" Text="Mode-specific editor pending" FontSize="16" FontWeight="SemiBold" />
-                <TextBlock x:Name="CurveModeNoticeText" Text="Existing parameters are preserved when applying. A dedicated editor will be added in a separate tested stage." TextWrapping="Wrap" Foreground="#8FA0B8" Margin="0,6,0,0" />
+                <TextBlock Text="No acceleration parameters" FontSize="16" FontWeight="SemiBold" />
+                <TextBlock Text="No Accel uses only the base sensitivity and directional settings. Curve parameters are not applied." TextWrapping="Wrap" Foreground="#8FA0B8" Margin="0,6,0,0" />
+              </StackPanel>
+            </Border>
+
+            <Border x:Name="AdditionalCurveCard" Style="{StaticResource Card}" Visibility="Collapsed">
+              <StackPanel>
+                <TextBlock x:Name="AdditionalCurveTitle" FontSize="16" FontWeight="SemiBold" />
+                <TextBlock x:Name="AdditionalCurveDescription" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" FontSize="11" Margin="0,3,0,9" />
+                <StackPanel x:Name="AdditionalCurveFields" />
               </StackPanel>
             </Border>
 
@@ -529,12 +537,26 @@
             </Grid>
             <Grid Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="38"/></Grid.ColumnDefinitions>
               <Button x:Name="ExportProfileButton" Grid.Column="0" Height="43" Style="{StaticResource AccentButton}" Content="Export Selected" Click="ExportProfile_Click" />
-              <Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Export Selected" Margin="8,0,0,0"/>
-            </Grid>
+               <Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Export Selected" Margin="8,0,0,0"/>
+             </Grid>
+             <Grid Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="38"/></Grid.ColumnDefinitions>
+               <Button Grid.Column="0" Height="43" Style="{StaticResource ModernButton}" Content="Export All Profiles" Click="ExportAllProfiles_Click" />
+               <Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Export All Profiles" Margin="8,0,0,0"/>
+             </Grid>
             <Grid Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="38"/></Grid.ColumnDefinitions>
               <Button x:Name="ImportProfileButton" Grid.Column="0" Height="43" Style="{StaticResource ModernButton}" Content="Import Profile" Click="ImportProfile_Click" />
-              <Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Import Profile" Margin="8,0,0,0"/>
-            </Grid>
+               <Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Import Profile" Margin="8,0,0,0"/>
+             </Grid>
+             <Separator Margin="0,16,0,12"/>
+             <CheckBox x:Name="EnableGlobalHotkeyCheck" Content="Enable global profile shortcut" />
+             <TextBlock Text="Cycle through profiles in alphabetical order. Device-specific assignments stay unchanged."
+                        TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,5,0,8"/>
+             <Grid>
+               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="10"/><ColumnDefinition/></Grid.ColumnDefinitions>
+               <ComboBox x:Name="HotkeyCombinationBox" Height="40" AutomationProperties.Name="Global shortcut combination" />
+               <Button Grid.Column="2" Style="{StaticResource ModernButton}" Height="40" Content="Save global shortcut" Click="SaveGlobalHotkey_Click"/>
+             </Grid>
+             <TextBlock x:Name="HotkeyStatus" TextWrapping="Wrap" Foreground="{DynamicResource MutedBrush}" Margin="0,7,0,0" />
           </StackPanel>
         </Border>
         </StackPanel>
@@ -551,7 +573,9 @@
               </Border>
               <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="29"/></Grid.ColumnDefinitions><Button Height="45" Style="{StaticResource ModernButton}" Content="Test Driver Connection" Click="TestDriver_Click"/><Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Test Driver Connection" Margin="8,0,0,0"/></Grid>
               <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="29"/></Grid.ColumnDefinitions><Button x:Name="ReapplySavedSettingsButton" Height="45" Style="{StaticResource AccentButton}" Content="Reapply Saved Configuration" Click="ApplyCurrentProfile_Click"/><Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Reapply Saved Configuration" Margin="8,0,0,0"/></Grid>
-              <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="29"/></Grid.ColumnDefinitions><Button Height="45" Style="{StaticResource ModernButton}" Content="Disable Acceleration" Click="DisableAcceleration_Click"/><Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Disable Acceleration" Margin="8,0,0,0"/></Grid>
+               <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="29"/></Grid.ColumnDefinitions><Button Height="45" Style="{StaticResource ModernButton}" Content="Disable Acceleration" Click="DisableAcceleration_Click"/><Button Grid.Column="1" Style="{StaticResource InfoButton}" Tag="Disable Acceleration" Margin="8,0,0,0"/></Grid>
+               <Button x:Name="GenerateDiagnosticsButton" Height="45" Style="{StaticResource ModernButton}"
+                       Content="Generate diagnostic report" Click="GenerateDiagnostics_Click"/>
             </StackPanel>
           </Border>
           <Border Style="{StaticResource Card}" Padding="28,20">
@@ -853,9 +877,15 @@
         </Border>
 
         <Grid Grid.Row="3" Margin="30,18,30,26">
-          <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="230"/></Grid.ColumnDefinitions>
-          <TextBlock Text="This viewer keeps the documentation inside the application." Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center"/>
-          <Button x:Name="CloseHelpDocumentButton" Grid.Column="1" Style="{StaticResource AccentButton}" Height="44" Content="Close Guide" Click="CloseHelpDocument_Click"/>
+           <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+           <TextBlock x:Name="HelpDocumentFooter" Text="This viewer keeps the documentation inside the application." Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,12,0"/>
+           <StackPanel Grid.Column="1" Orientation="Horizontal">
+             <Button x:Name="CopyDiagnosticsButton" Style="{StaticResource ModernButton}" Height="44" Width="145" Margin="0,0,8,0"
+                     Content="Copy report" Click="CopyDiagnostics_Click" Visibility="Collapsed"/>
+             <Button x:Name="SaveDiagnosticsButton" Style="{StaticResource ModernButton}" Height="44" Width="145" Margin="0,0,8,0"
+                     Content="Save as .txt" Click="SaveDiagnostics_Click" Visibility="Collapsed"/>
+             <Button x:Name="CloseHelpDocumentButton" Style="{StaticResource AccentButton}" Height="44" Width="230" Content="Close Guide" Click="CloseHelpDocument_Click"/>
+           </StackPanel>
         </Grid>
       </Grid>
     </Border>

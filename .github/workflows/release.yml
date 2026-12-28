@@ -35,9 +35,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $version = $env:RELEASE_VERSION.Substring(1)
+          $history = Get-Content -LiteralPath RELEASE_NOTES.md -Raw -Encoding utf8
+          $notes = [regex]::new('(?m)^---[ \t]*\r?$').Split($history, 2)[0].TrimEnd()
+          if (($notes -split '\r?\n', 2)[0] -cne "# Raw Accel Reimagined $version") {
+            throw "The first heading in RELEASE_NOTES.md must match $env:RELEASE_VERSION."
+          }
+          $notesPath = Join-Path $env:RUNNER_TEMP 'raw-accel-release-notes.md'
+          Set-Content -LiteralPath $notesPath -Value $notes -Encoding utf8
+
           gh release create $env:RELEASE_VERSION `
             "artifacts/Raw-Accel-Reimagined-Windows-x64.zip" `
             "artifacts/Raw-Accel-Reimagined-Windows-x64.zip.sha256" `
             --verify-tag `
-            --notes-file "RELEASE_NOTES.md" `
+            --notes-file $notesPath `
             --title "Raw Accel Reimagined $env:RELEASE_VERSION"
