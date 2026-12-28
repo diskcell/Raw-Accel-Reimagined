@@ -21,6 +21,8 @@ modern-ui/preview*.png
 modern-ui/rawaccel-modern.ico
 updater/bin/
 updater/obj/
+tests/RawAccelReimagined.Tests/bin/
+tests/RawAccelReimagined.Tests/obj/
 artifacts/
 RawAccelReimagined/*.pdb
 

@@ -15,6 +15,10 @@ namespace RawAccelUpdater
         {
             "settings.json", ".config", ".reimagined.config", "backups", ".git"
         };
+        private const long MaximumPackageBytes = 200L * 1024 * 1024;
+        private const long MaximumEntryBytes = 64L * 1024 * 1024;
+        private const long MaximumExtractedBytes = 256L * 1024 * 1024;
+        private const int MaximumArchiveEntries = 2000;
 
         [STAThread]
         private static int Main(string[] args)
@@ -81,17 +85,26 @@ namespace RawAccelUpdater
         {
             if (!File.Exists(package)) throw new FileNotFoundException("The update package was not found.", package);
             if (!Directory.Exists(target)) throw new DirectoryNotFoundException("The application folder was not found: " + target);
+            if (new FileInfo(package).Length > MaximumPackageBytes)
+                throw new InvalidDataException("The update package is larger than the allowed limit.");
 
             string session = Path.Combine(Path.GetTempPath(), "RawAccelReimagined-Update-" + Guid.NewGuid().ToString("N"));
             string staging = Path.Combine(session, "staging");
-            string backup = Path.Combine(session, "backup");
+            string backup = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "RawAccelReimagined", "Backup");
             Directory.CreateDirectory(staging);
-            Directory.CreateDirectory(backup);
             try
             {
                 ExtractSafely(package, staging);
                 string packageRoot = FindPackageRoot(staging);
+
+                // Keep the most recent pre-update backup for manual rollback. It is reset only after the new
+                // package has been extracted successfully, so a rejected package never destroys the last good backup.
+                TryDeleteDirectory(backup);
+                Directory.CreateDirectory(backup);
                 ApplyFiles(packageRoot, target, backup, logPath);
+                Log(logPath, "Previous files were backed up to " + backup + ".");
             }
             finally
             {
@@ -104,6 +117,11 @@ namespace RawAccelUpdater
             string root = EnsureTrailingSeparator(Path.GetFullPath(destination));
             using (ZipArchive archive = ZipFile.OpenRead(package))
             {
+                if (archive.Entries.Count > MaximumArchiveEntries)
+                    throw new InvalidDataException("The update package contains too many entries.");
+
+                byte[] buffer = new byte[81920];
+                long totalExtracted = 0;
                 foreach (ZipArchiveEntry entry in archive.Entries)
                 {
                     string path = Path.GetFullPath(Path.Combine(destination, entry.FullName.Replace('/', Path.DirectorySeparatorChar)));
@@ -114,8 +132,25 @@ namespace RawAccelUpdater
                         Directory.CreateDirectory(path);
                         continue;
                     }
+                    if (entry.Length > MaximumEntryBytes)
+                        throw new InvalidDataException("The update package contains an entry that is too large.");
+
                     Directory.CreateDirectory(Path.GetDirectoryName(path));
-                    entry.ExtractToFile(path, true);
+                    long entryWritten = 0;
+                    using (Stream source = entry.Open())
+                    using (FileStream target = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None))
+                    {
+                        int read;
+                        while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+                        {
+                            entryWritten += read;
+                            totalExtracted += read;
+                            // Count the bytes actually extracted instead of trusting the header sizes in the archive.
+                            if (entryWritten > MaximumEntryBytes || totalExtracted > MaximumExtractedBytes)
+                                throw new InvalidDataException("The update package exceeds the allowed extracted size.");
+                            target.Write(buffer, 0, read);
+                        }
+                    }
                 }
             }
         }

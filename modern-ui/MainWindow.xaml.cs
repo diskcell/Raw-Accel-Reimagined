@@ -34,6 +34,9 @@ namespace RawAccelModern
         private int displayDpi = 800;
         private int pollRate = 1000;
         private HwndSource windowSource;
+        private byte[] rawInputBuffer;
+        private GCHandle rawInputBufferHandle;
+        private bool writerOperationInProgress;
         private long lastRawTimestamp;
         private long lastMarkerTimestamp;
         private double smoothedOutputSpeed;
@@ -78,6 +81,7 @@ namespace RawAccelModern
         private int activeLutPointIndex = -1;
         private int selectedLutPointIndex = -1;
         private Point lutDragStartValue;
+        private const int InitialRawInputBufferSize = 128;
         private const double DefaultChartInputMaximum = 40.0;
         private const double MinimumLutChartInputMaximum = 80.0;
         private const double MinimumLutPointGap = 0.001;
@@ -1250,6 +1254,7 @@ namespace RawAccelModern
         protected override void OnClosed(EventArgs e)
         {
             if (windowSource != null) windowSource.RemoveHook(WindowMessageHook);
+            ReleaseRawInputBuffer();
             if (trayIcon != null)
             {
                 trayIcon.Visible = false;
@@ -1344,24 +1349,31 @@ namespace RawAccelModern
             uint size = 0;
             uint headerSize = (uint)Marshal.SizeOf(typeof(RAWINPUTHEADER));
             if (GetRawInputData(rawInputHandle, RID_INPUT, IntPtr.Zero, ref size, headerSize) == UInt32.MaxValue || size < headerSize + 24) return;
-            byte[] buffer = new byte[size];
-            GCHandle pinned = GCHandle.Alloc(buffer, GCHandleType.Pinned);
-            try
-            {
-                if (GetRawInputData(rawInputHandle, RID_INPUT, pinned.AddrOfPinnedObject(), ref size, headerSize) == UInt32.MaxValue) return;
-                RAWINPUTHEADER header = (RAWINPUTHEADER)Marshal.PtrToStructure(pinned.AddrOfPinnedObject(), typeof(RAWINPUTHEADER));
-                if (header.dwType != RIM_TYPEMOUSE) return;
-                int offset = (int)headerSize;
-                int dx = BitConverter.ToInt32(buffer, offset + 12);
-                int dy = BitConverter.ToInt32(buffer, offset + 16);
-                uint extra = BitConverter.ToUInt32(buffer, offset + 20);
-                if (dx == 0 && dy == 0) return;
-                HandleMousePacket(dx, dy, extra);
-            }
-            finally
-            {
-                pinned.Free();
-            }
+            EnsureRawInputBuffer((int)size);
+            IntPtr pointer = rawInputBufferHandle.AddrOfPinnedObject();
+            if (GetRawInputData(rawInputHandle, RID_INPUT, pointer, ref size, headerSize) == UInt32.MaxValue) return;
+            RAWINPUTHEADER header = (RAWINPUTHEADER)Marshal.PtrToStructure(pointer, typeof(RAWINPUTHEADER));
+            if (header.dwType != RIM_TYPEMOUSE) return;
+            int offset = (int)headerSize;
+            int dx = BitConverter.ToInt32(rawInputBuffer, offset + 12);
+            int dy = BitConverter.ToInt32(rawInputBuffer, offset + 16);
+            uint extra = BitConverter.ToUInt32(rawInputBuffer, offset + 20);
+            if (dx == 0 && dy == 0) return;
+            HandleMousePacket(dx, dy, extra);
+        }
+
+        private void EnsureRawInputBuffer(int requiredSize)
+        {
+            if (rawInputBuffer != null && rawInputBuffer.Length >= requiredSize) return;
+            ReleaseRawInputBuffer();
+            rawInputBuffer = new byte[Math.Max(InitialRawInputBufferSize, requiredSize)];
+            rawInputBufferHandle = GCHandle.Alloc(rawInputBuffer, GCHandleType.Pinned);
+        }
+
+        private void ReleaseRawInputBuffer()
+        {
+            if (rawInputBufferHandle.IsAllocated) rawInputBufferHandle.Free();
+            rawInputBuffer = null;
         }
 
         private void HandleMousePacket(int dx, int dy, uint extraInformation)
@@ -1435,32 +1447,12 @@ namespace RawAccelModern
 
         private void FindCurvePositionFromOutput(double outputSpeed, out double inputSpeed, out double ratio)
         {
-            inputSpeed = 0;
-            ratio = displayedCurve.Count == 0 ? 1 : displayedCurve[0];
-            if (displayedCurve.Count < 2) return;
-            double bestDifference = Double.MaxValue;
-            for (int i = 0; i < displayedCurve.Count; i++)
-            {
-                double candidateInput = chartXMax * i / (displayedCurve.Count - 1.0);
-                double candidateOutput = candidateInput * displayedCurve[i];
-                double difference = Math.Abs(candidateOutput - outputSpeed);
-                if (difference < bestDifference)
-                {
-                    bestDifference = difference;
-                    inputSpeed = candidateInput;
-                    ratio = displayedCurve[i];
-                }
-            }
+            CurveMath.FindCurvePositionFromOutput(displayedCurve, chartXMax, outputSpeed, out inputSpeed, out ratio);
         }
 
         private double CurveRatioAt(double inputSpeed)
         {
-            if (displayedCurve.Count == 0) return 1;
-            double position = Math.Max(0, Math.Min(chartXMax, inputSpeed)) / chartXMax * (displayedCurve.Count - 1);
-            int lower = (int)Math.Floor(position);
-            int upper = Math.Min(displayedCurve.Count - 1, lower + 1);
-            double fraction = position - lower;
-            return displayedCurve[lower] * (1 - fraction) + displayedCurve[upper] * fraction;
+            return CurveMath.CurveRatioAt(displayedCurve, chartXMax, inputSpeed);
         }
 
         private void LoadGuiPreferences()
@@ -1497,7 +1489,7 @@ namespace RawAccelModern
             loading = true;
             try
             {
-                settings = JObject.Parse(File.ReadAllText(settingsPath));
+                settings = ReadSettingsWithRecovery();
                 JArray profiles = settings["profiles"] as JArray;
                 if (profiles == null || profiles.Count == 0) throw new InvalidDataException(T("No profiles were found in settings.json."));
 
@@ -1516,6 +1508,17 @@ namespace RawAccelModern
             {
                 loading = false;
             }
+        }
+
+        private JObject ReadSettingsWithRecovery()
+        {
+            return SettingsStore.ReadSettingsWithRecovery(
+                settingsPath,
+                IOPath.Combine(rootDirectory, "backups", "modern-ui"),
+                delegate(string backupPath, Exception loadError)
+                {
+                    CrashReporter.Log("settings.json could not be read; restored from backup: " + backupPath, loadError);
+                });
         }
 
         private void LoadProfile(int index)
@@ -1846,26 +1849,20 @@ namespace RawAccelModern
         private void InitializeIdentityLutPoints()
         {
             lutWorkingPoints.Clear();
-            for (int i = 0; i <= 8; i++)
-            {
-                double x = i * 5.0;
-                lutWorkingPoints.Add(new Point(x, x));
-            }
+            foreach (CurvePoint point in CurveMath.CreateIdentityLutPoints(5.0, 8))
+                lutWorkingPoints.Add(new Point(point.X, point.Y));
             selectedLutPointIndex = -1;
             UpdateLutPointsDisplay();
         }
 
         private void NormalizeLutPoints()
         {
-            List<Point> ordered = lutWorkingPoints.Where(point => point.X >= 0 && point.Y >= 0)
-                .OrderBy(point => point.X).Take(64).ToList();
+            List<CurvePoint> normalized = CurveMath.NormalizeLutPoints(
+                lutWorkingPoints.Select(point => new CurvePoint(point.X, point.Y)).ToList(),
+                MaximumLutPoints,
+                MinimumLutPointGap);
             lutWorkingPoints.Clear();
-            foreach (Point point in ordered)
-            {
-                if (lutWorkingPoints.Count > 0 && Math.Abs(lutWorkingPoints[lutWorkingPoints.Count - 1].X - point.X) < 0.001)
-                    lutWorkingPoints[lutWorkingPoints.Count - 1] = point;
-                else lutWorkingPoints.Add(point);
-            }
+            foreach (CurvePoint point in normalized) lutWorkingPoints.Add(new Point(point.X, point.Y));
         }
 
         private void UpdateLutPointsDisplay()
@@ -1891,15 +1888,7 @@ namespace RawAccelModern
 
         private static double RoundUpChartInputMaximum(double value)
         {
-            if (Double.IsNaN(value) || Double.IsInfinity(value) || value <= 0) return MinimumLutChartInputMaximum;
-            double magnitude = Math.Pow(10, Math.Floor(Math.Log10(value)));
-            double[] increments = { 1, 2, 2.5, 5, 10 };
-            foreach (double increment in increments)
-            {
-                double candidate = increment * magnitude;
-                if (candidate >= value) return candidate;
-            }
-            return 10 * magnitude;
+            return CurveMath.RoundUpChartInputMaximum(value, MinimumLutChartInputMaximum);
         }
 
         private void SetLutChartViewRange(double value, bool savePreference)
@@ -2028,31 +2017,13 @@ namespace RawAccelModern
             points = new List<Point>();
             error = null;
             string text = LutPointsBox == null ? String.Empty : LutPointsBox.Text;
-            string[] entries = (text ?? String.Empty).Split(new[] { ';', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-            if (entries.Length < 2 || entries.Length > MaximumLutPoints)
+            List<CurvePoint> parsed;
+            if (!CurveMath.TryParseLutPoints(text, MaximumLutPoints, MinimumLutPointGap, out parsed))
             {
                 error = T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order.");
                 return false;
             }
-
-            double previousX = Double.NegativeInfinity;
-            foreach (string entry in entries)
-            {
-                string[] coordinates = entry.Trim().Split(',');
-                double x;
-                double y;
-                if (coordinates.Length != 2 ||
-                    !Double.TryParse(coordinates[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
-                    !Double.TryParse(coordinates[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
-                    Double.IsNaN(x) || Double.IsInfinity(x) || Double.IsNaN(y) || Double.IsInfinity(y) ||
-                    x < 0 || y < 0 || x - previousX < MinimumLutPointGap)
-                {
-                    error = T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order.");
-                    return false;
-                }
-                points.Add(new Point(x, y));
-                previousX = x;
-            }
+            foreach (CurvePoint point in parsed) points.Add(new Point(point.X, point.Y));
             return true;
         }
 
@@ -2252,7 +2223,7 @@ namespace RawAccelModern
             preferences["AutoCheckUpdates"] = autoCheckUpdates;
             preferences["LutChartViewRange"] = manualLutChartInputMaximum;
             preferences["IgnoredDeviceIds"] = new JArray(ignoredDeviceIds.OrderBy(id => id, StringComparer.OrdinalIgnoreCase));
-            File.WriteAllText(path, preferences.ToString(Formatting.None));
+            SettingsStore.WriteTextAtomically(path, preferences.ToString(Formatting.None));
         }
 
         private void RefreshConnectedDevices()
@@ -2533,11 +2504,12 @@ namespace RawAccelModern
             RefreshConnectedDevices();
         }
 
-        private void SaveDeviceAssociation(DetectedMouseDevice device, string profileName, bool removeAssociation)
+        private async void SaveDeviceAssociation(DetectedMouseDevice device, string profileName, bool removeAssociation)
         {
             string backupPath = null;
             try
             {
+                EnsureNoDriverOperationInProgress();
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
                 JArray configuredDevices = edited["devices"] as JArray;
                 if (configuredDevices == null)
@@ -2596,8 +2568,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "device-association-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
@@ -2658,7 +2631,7 @@ namespace RawAccelModern
             return (int)Math.Round(value);
         }
 
-        private int RunSettingsWriter()
+        private int RunSettingsWriterCore()
         {
             ProcessStartInfo start = new ProcessStartInfo();
             start.FileName = IOPath.Combine(rootDirectory, "writer.exe");
@@ -2669,8 +2642,47 @@ namespace RawAccelModern
             using (Process process = Process.Start(start))
             {
                 if (process == null) throw new InvalidOperationException(T("Could not start writer.exe."));
-                if (!process.WaitForExit(7000)) throw new TimeoutException(T("The driver did not respond within the expected time."));
+                if (!process.WaitForExit(7000))
+                {
+                    // Do not leave an orphan writer.exe behind when the driver stops responding.
+                    try
+                    {
+                        if (!process.HasExited)
+                        {
+                            process.Kill();
+                            process.WaitForExit(1000);
+                        }
+                    }
+                    catch
+                    {
+                        // Best effort: the process may have exited in the meantime or be inaccessible.
+                    }
+                    throw new TimeoutException(T("The driver did not respond within the expected time."));
+                }
                 return process.ExitCode;
+            }
+        }
+
+        private void EnsureNoDriverOperationInProgress()
+        {
+            if (writerOperationInProgress)
+                throw new InvalidOperationException(currentLanguage == "pt-BR"
+                    ? "Uma operação do driver já está em andamento. Aguarde a conclusão."
+                    : "A driver operation is already in progress. Please wait for it to finish.");
+        }
+
+        private async Task<int> RunSettingsWriter()
+        {
+            EnsureNoDriverOperationInProgress();
+            writerOperationInProgress = true;
+            try
+            {
+                // writer.exe can take several seconds to answer; keep the UI thread free while it runs.
+                return await Task.Run(() => RunSettingsWriterCore());
+            }
+            finally
+            {
+                writerOperationInProgress = false;
             }
         }
 
@@ -2692,12 +2704,13 @@ namespace RawAccelModern
             CreateOrDuplicateProfile(true);
         }
 
-        private void RenameProfile_Click(object sender, RoutedEventArgs e)
+        private async void RenameProfile_Click(object sender, RoutedEventArgs e)
         {
             string backupPath = null;
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
+                EnsureNoDriverOperationInProgress();
                 if (String.IsNullOrWhiteSpace(previousProfile))
                     throw new InvalidDataException(T("The selected profile was not found."));
 
@@ -2746,8 +2759,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "profile-rename-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe returned code " + exitCode + ".");
 
                 NewProfileNameBox.Clear();
@@ -2763,7 +2777,7 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath))
                 {
                     File.Copy(backupPath, settingsPath, true);
-                    try { RunSettingsWriter(); } catch { }
+                    try { RunSettingsWriterCore(); } catch { }
                 }
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 LoadAdvancedSettings();
@@ -2773,12 +2787,13 @@ namespace RawAccelModern
             }
         }
 
-        private void DeleteProfile_Click(object sender, RoutedEventArgs e)
+        private async void DeleteProfile_Click(object sender, RoutedEventArgs e)
         {
             string backupPath = null;
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
+                EnsureNoDriverOperationInProgress();
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
                 JArray profiles = edited["profiles"] as JArray;
                 int index = ProfileBox.SelectedIndex;
@@ -2823,8 +2838,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "profile-delete-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe returned code " + exitCode + ".");
 
                 NewProfileNameBox.Clear();
@@ -2840,7 +2856,7 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath))
                 {
                     File.Copy(backupPath, settingsPath, true);
-                    try { RunSettingsWriter(); } catch { }
+                    try { RunSettingsWriterCore(); } catch { }
                 }
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 LoadAdvancedSettings();
@@ -2894,12 +2910,13 @@ namespace RawAccelModern
             }
         }
 
-        private void ImportProfile_Click(object sender, RoutedEventArgs e)
+        private async void ImportProfile_Click(object sender, RoutedEventArgs e)
         {
             string backupPath = null;
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
+                EnsureNoDriverOperationInProgress();
                 OpenFileDialog dialog = new OpenFileDialog
                 {
                     Title = T("Import Profile"),
@@ -2962,8 +2979,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "profile-import-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe returned code " + exitCode + ".");
 
                 NewProfileNameBox.Clear();
@@ -2979,7 +2997,7 @@ namespace RawAccelModern
                 if (backupPath != null && File.Exists(backupPath))
                 {
                     File.Copy(backupPath, settingsPath, true);
-                    try { RunSettingsWriter(); } catch { }
+                    try { RunSettingsWriterCore(); } catch { }
                 }
                 if (File.Exists(settingsPath)) LoadSettings(previousProfile);
                 LoadAdvancedSettings();
@@ -2997,12 +3015,13 @@ namespace RawAccelModern
             return safe.Length == 0 ? "profile" : safe;
         }
 
-        private void CreateOrDuplicateProfile(bool duplicateSelected)
+        private async void CreateOrDuplicateProfile(bool duplicateSelected)
         {
             string backupPath = null;
             string previousProfile = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
             try
             {
+                EnsureNoDriverOperationInProgress();
                 string newName = ValidateNewProfileName(NewProfileNameBox.Text);
                 JObject edited = JObject.Parse(File.ReadAllText(settingsPath));
                 JArray profiles = edited["profiles"] as JArray;
@@ -3037,8 +3056,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "profile-management-" + DateTime.Now.ToString("yyyyMMdd-HHmmss-fff") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
 
                 NewProfileNameBox.Clear();
@@ -3067,11 +3087,12 @@ namespace RawAccelModern
             return name;
         }
 
-        private void ApplyDeviceSettings_Click(object sender, RoutedEventArgs e)
+        private async void ApplyDeviceSettings_Click(object sender, RoutedEventArgs e)
         {
             string backupPath = null;
             try
             {
+                EnsureNoDriverOperationInProgress();
                 int dpi = ReadWholeNumber(DeviceDpiBox, "Mouse DPI");
                 int pollingRate = ReadWholeNumber(DevicePollRateBox, "Polling Rate");
                 if (dpi < 0 || (dpi > 0 && dpi < 50) || dpi > 100000)
@@ -3097,8 +3118,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "device-settings-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
@@ -3122,11 +3144,12 @@ namespace RawAccelModern
             SetAdvancedDriverStatus("Values reloaded from settings.json", true);
         }
 
-        private void ApplySmoothingSettings_Click(object sender, RoutedEventArgs e)
+        private async void ApplySmoothingSettings_Click(object sender, RoutedEventArgs e)
         {
             string backupPath = null;
             try
             {
+                EnsureNoDriverOperationInProgress();
                 double inputSmoothing = ReadNumber(InputSmoothingBox, "Input Smoothing (ms)");
                 double sensitivitySmoothing = ReadNumber(SensitivitySmoothingBox, "Sensitivity Smoothing (ms)");
                 double outputSmoothing = ReadNumber(OutputSmoothingBox, "Output Smoothing (ms)");
@@ -3161,8 +3184,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "smoothing-settings-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
@@ -3186,11 +3210,12 @@ namespace RawAccelModern
             SetAdvancedDriverStatus("Values reloaded from settings.json", true);
         }
 
-        private void ApplyAxisSettings_Click(object sender, RoutedEventArgs e)
+        private async void ApplyAxisSettings_Click(object sender, RoutedEventArgs e)
         {
             string backupPath = null;
             try
             {
+                EnsureNoDriverOperationInProgress();
                 double leftRightRatio = ReadNumber(AxisLeftRightBox, "Left / Right Ratio");
                 double upDownRatio = ReadNumber(AxisUpDownBox, "Up / Down Ratio");
                 double angleSnapping = ReadNumber(AxisSnapBox, "Angle Snapping (degrees)");
@@ -3220,8 +3245,9 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 backupPath = IOPath.Combine(backupDirectory, "axis-settings-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
-                int exitCode = RunSettingsWriter();
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
 
                 settings = JObject.Parse(File.ReadAllText(settingsPath));
@@ -3263,11 +3289,12 @@ namespace RawAccelModern
             }
         }
 
-        private void ApplyCurrentProfile_Click(object sender, RoutedEventArgs e)
+        private async void ApplyCurrentProfile_Click(object sender, RoutedEventArgs e)
         {
             try
             {
-                int exitCode = RunSettingsWriter();
+                EnsureNoDriverOperationInProgress();
+                int exitCode = await RunSettingsWriter();
                 if (exitCode != 0) throw new InvalidOperationException("writer.exe retornou o código " + exitCode + ".");
                 SetAdvancedDriverStatus("Connected — saved configuration reapplied", true);
                 DriverStatus.Text = T("Active");
@@ -3358,10 +3385,11 @@ namespace RawAccelModern
             return edited;
         }
 
-        private void Apply_Click(object sender, RoutedEventArgs e)
+        private async void Apply_Click(object sender, RoutedEventArgs e)
         {
             try
             {
+                EnsureNoDriverOperationInProgress();
                 bool applyingLut = String.Equals(SelectedMode(), "lut", StringComparison.OrdinalIgnoreCase);
                 if (applyingLut && !TryUseTypedLutPoints(false))
                     throw new InvalidDataException(T("Invalid LUT points. Use x,y;x,y with at least two points in ascending input-speed order."));
@@ -3379,20 +3407,16 @@ namespace RawAccelModern
                 Directory.CreateDirectory(backupDirectory);
                 string backupPath = IOPath.Combine(backupDirectory, "settings-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".json");
                 File.Copy(settingsPath, backupPath, false);
-                File.WriteAllText(settingsPath, edited.ToString(Formatting.Indented));
+                SettingsStore.PruneOldBackups(backupDirectory, SettingsStore.DefaultMaximumBackups);
+                SettingsStore.WriteTextAtomically(settingsPath, edited.ToString(Formatting.Indented));
                 if (applyingLut)
                     VerifySavedLutPoints(settingsPath, appliedProfileIndex, appliedLutPoints);
 
-                ProcessStartInfo start = new ProcessStartInfo();
-                start.FileName = IOPath.Combine(rootDirectory, "writer.exe");
-                start.Arguments = "\"" + settingsPath + "\"";
-                start.WorkingDirectory = rootDirectory;
-                start.UseShellExecute = false;
-                start.CreateNoWindow = true;
-                using (Process process = Process.Start(start))
-                {
-                    if (process != null) process.WaitForExit(7000);
-                }
+                int exitCode = await RunSettingsWriter();
+                if (exitCode != 0)
+                    throw new InvalidOperationException(currentLanguage == "pt-BR"
+                        ? "writer.exe retornou o código " + exitCode + "."
+                        : "writer.exe returned code " + exitCode + ".");
 
                 string selectedName = ProfileBox.SelectedItem == null ? null : ProfileBox.SelectedItem.ToString();
                 LoadSettings(selectedName);
@@ -3522,29 +3546,17 @@ namespace RawAccelModern
 
         private static double PreviewNumber(string text, double defaultValue)
         {
-            double value;
-            return Double.TryParse((text ?? String.Empty).Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value)
-                ? value : defaultValue;
+            return CurveMath.ParseNumber(text, defaultValue);
         }
 
         private static double PreviewClamp(double value, double minimum, double maximum)
         {
-            return Math.Max(minimum, Math.Min(maximum, value));
+            return CurveMath.Clamp(value, minimum, maximum);
         }
 
         private static List<double> SmoothPreviewValues(IList<double> source, double halfLife, double cap)
         {
-            List<double> result = new List<double>();
-            if (source == null || source.Count == 0) return result;
-            double previous = cap > 0 ? Math.Min(source[0], cap) : source[0];
-            double blend = halfLife <= 0 ? 1.0 : 1.0 - Math.Exp(-2.0 / Math.Max(0.1, halfLife));
-            foreach (double sample in source)
-            {
-                double target = cap > 0 ? Math.Min(sample, cap) : sample;
-                previous += (target - previous) * blend;
-                result.Add(previous);
-            }
-            return result;
+            return CurveMath.SmoothValues(source, halfLife, cap);
         }
 
         private void DrawSmoothingPreview()
@@ -3635,7 +3647,7 @@ namespace RawAccelModern
 
         private static double AxisArrowLength(double ratio, double baseLength)
         {
-            return baseLength + Math.Log10(Math.Max(0.1, ratio)) * baseLength * 0.48;
+            return CurveMath.AxisArrowLength(ratio, baseLength);
         }
 
         private static void AddPreviewLine(Canvas canvas, double x1, double y1, double x2, double y2, Color color, double thickness, bool dashed)
@@ -4134,11 +4146,7 @@ namespace RawAccelModern
 
         private double CurveValueAtInput(List<double> values, double input)
         {
-            double position = Math.Max(0, Math.Min(chartXMax, input)) / chartXMax * (values.Count - 1);
-            int lower = (int)Math.Floor(position);
-            int upper = Math.Min(values.Count - 1, lower + 1);
-            double fraction = position - lower;
-            return values[lower] * (1 - fraction) + values[upper] * fraction;
+            return CurveMath.CurveRatioAt(values, chartXMax, input);
         }
 
         private void AddNaturalCurveHandle(string name, string title, double input, double ratio, string color)
@@ -4282,8 +4290,7 @@ namespace RawAccelModern
 
         private static double ParseOrDefault(string text, double fallback)
         {
-            double value;
-            return Double.TryParse((text ?? "").Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value) ? value : fallback;
+            return CurveMath.ParseNumber(text, fallback);
         }
 
         private void AddLine(double x1, double y1, double x2, double y2, string color, double thickness, DoubleCollection dash)

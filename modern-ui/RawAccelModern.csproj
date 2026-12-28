@@ -50,6 +50,9 @@
       <DependentUpon>App.xaml</DependentUpon>
     </Compile>
     <Compile Include="AppDialog.cs" />
+    <Compile Include="CrashReporter.cs" />
+    <Compile Include="CurveMath.cs" />
+    <Compile Include="SettingsStore.cs" />
     <Compile Include="MainWindow.xaml.cs">
       <DependentUpon>MainWindow.xaml</DependentUpon>
     </Compile>

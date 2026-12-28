@@ -1,0 +1,38 @@
+name: Build and test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Build application (RawAccelModern)
+        shell: pwsh
+        run: msbuild modern-ui\RawAccelModern.csproj /t:Rebuild /p:Configuration=Release /p:Platform=x64 /v:minimal
+
+      - name: Build updater (RawAccelUpdater)
+        shell: pwsh
+        run: msbuild updater\RawAccelUpdater.csproj /t:Rebuild /p:Configuration=Release /p:Platform=x64 /v:minimal
+
+      - name: Build automated tests
+        shell: pwsh
+        run: msbuild tests\RawAccelReimagined.Tests\RawAccelReimagined.Tests.csproj /t:Rebuild /p:Configuration=Release /p:Platform=AnyCPU /v:minimal
+
+      - name: Run automated tests
+        shell: pwsh
+        run: .\tests\RawAccelReimagined.Tests\bin\Release\RawAccelReimagined.Tests.exe
