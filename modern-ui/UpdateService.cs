@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -36,8 +38,14 @@ namespace RawAccelModern
         internal const string PackageAssetName = "Raw-Accel-Reimagined-Windows-x64.zip";
         internal const string ChecksumAssetName = PackageAssetName + ".sha256";
         internal const long MaximumPackageBytes = 200L * 1024 * 1024;
+        // release-notes.json on the main branch is served from raw.githubusercontent.com and is not subject to the
+        // GitHub API rate limit. It is used as a fallback when the API answers 403/429 (shared IPs, many checks).
+        internal const string FallbackReleaseNotesUrl = "https://raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/main/release-notes.json";
         private const string LatestReleaseApi = "https://api.github.com/repos/diskcell/Raw-Accel-Reimagined/releases/latest";
         private const string GitHubReleaseDownloadPrefix = "/diskcell/Raw-Accel-Reimagined/releases/download/";
+        private const string ReleasePagePathPrefix = "/diskcell/Raw-Accel-Reimagined/releases/";
+        private const string GitHubRawHost = "raw.githubusercontent.com";
+        private const string FallbackReleaseNotesPath = "/diskcell/Raw-Accel-Reimagined/main/release-notes.json";
         private const int MaximumRedirects = 5;
         private static readonly string[] GitHubDownloadHosts =
         {
@@ -46,6 +54,9 @@ namespace RawAccelModern
             "github-releases.githubusercontent.com"
         };
         private static readonly HttpClient Client = CreateClient();
+        private static readonly object CacheLock = new object();
+        private static string cachedReleaseETag;
+        private static UpdateInfo cachedRelease;
 
         internal static Version CurrentVersion
         {
@@ -77,41 +88,160 @@ namespace RawAccelModern
 
         internal static async Task<UpdateInfo> GetLatestReleaseAsync()
         {
-            using (HttpResponseMessage response = await Client.GetAsync(LatestReleaseApi).ConfigureAwait(false))
+            string etag;
+            UpdateInfo cached;
+            lock (CacheLock)
+            {
+                etag = cachedReleaseETag;
+                cached = cachedRelease;
+            }
+
+            using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, LatestReleaseApi))
+            {
+                if (cached != null && !String.IsNullOrEmpty(etag))
+                {
+                    EntityTagHeaderValue parsedETag;
+                    if (EntityTagHeaderValue.TryParse(etag, out parsedETag))
+                        request.Headers.IfNoneMatch.Add(parsedETag);
+                    else
+                        request.Headers.TryAddWithoutValidation("If-None-Match", etag);
+                }
+
+                using (HttpResponseMessage response = await Client.SendAsync(request).ConfigureAwait(false))
+                {
+                    // A 304 Not Modified response does not count against the GitHub API rate limit and carries no body.
+                    if (response.StatusCode == HttpStatusCode.NotModified && cached != null) return cached;
+                    if (response.StatusCode == HttpStatusCode.NotFound) return null;
+                    if (IsRateLimitStatus(response.StatusCode))
+                        return await GetLatestReleaseFromReleaseNotesAsync().ConfigureAwait(false);
+                    response.EnsureSuccessStatusCode();
+
+                    string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    JObject release = JObject.Parse(json);
+                    if (release.Value<bool?>("draft") == true || release.Value<bool?>("prerelease") == true) return null;
+
+                    string tag = release.Value<string>("tag_name");
+                    Version version;
+                    if (!TryParseVersion(tag, out version))
+                        throw new InvalidDataException("The latest GitHub release has an invalid version tag.");
+
+                    JArray assets = release["assets"] as JArray;
+                    JObject package = FindAsset(assets, PackageAssetName);
+                    JObject checksum = FindAsset(assets, ChecksumAssetName);
+                    if (package == null || checksum == null)
+                        throw new InvalidDataException("The latest release does not contain the required update package and SHA-256 checksum.");
+
+                    string packageUrl = package.Value<string>("browser_download_url");
+                    string checksumUrl = checksum.Value<string>("browser_download_url");
+                    if (!IsTrustedDownloadUrl(packageUrl) || !IsTrustedDownloadUrl(checksumUrl))
+                        throw new InvalidDataException("The latest release points to a download URL outside the approved GitHub domains.");
+
+                    UpdateInfo info = new UpdateInfo
+                    {
+                        Version = version,
+                        TagName = tag,
+                        ReleaseName = release.Value<string>("name") ?? tag,
+                        ReleaseNotes = release.Value<string>("body") ?? String.Empty,
+                        ReleaseUrl = release.Value<string>("html_url") ?? RepositoryUrl + "/releases/latest",
+                        PackageUrl = packageUrl,
+                        ChecksumUrl = checksumUrl,
+                        PackageSize = package.Value<long?>("size") ?? 0
+                    };
+
+                    string newETag = response.Headers.ETag != null ? response.Headers.ETag.Tag : null;
+                    lock (CacheLock)
+                    {
+                        cachedReleaseETag = newETag;
+                        cachedRelease = info;
+                    }
+                    return info;
+                }
+            }
+        }
+
+        private static async Task<UpdateInfo> GetLatestReleaseFromReleaseNotesAsync()
+        {
+            string json;
+            using (HttpResponseMessage response = await SendReleaseNotesWithValidatedRedirectsAsync(FallbackReleaseNotesUrl).ConfigureAwait(false))
             {
                 if (response.StatusCode == HttpStatusCode.NotFound) return null;
                 response.EnsureSuccessStatusCode();
-                string json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
-                JObject release = JObject.Parse(json);
-                if (release.Value<bool?>("draft") == true || release.Value<bool?>("prerelease") == true) return null;
+                json = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+            }
+            return ParseFallbackReleaseNotes(json);
+        }
 
-                string tag = release.Value<string>("tag_name");
-                Version version;
-                if (!TryParseVersion(tag, out version))
-                    throw new InvalidDataException("The latest GitHub release has an invalid version tag.");
+        /// <summary>
+        /// Builds the update information from the repository's release-notes.json. The package and checksum URLs are
+        /// derived from the JSON "version" field and validated against the same download allowlist used for API responses.
+        /// </summary>
+        internal static UpdateInfo ParseFallbackReleaseNotes(string json)
+        {
+            if (String.IsNullOrWhiteSpace(json)) throw new InvalidDataException("The fallback release notes are empty.");
+            JObject notes = JObject.Parse(json);
+            string versionText = notes.Value<string>("version");
+            Version version;
+            if (!TryParseVersion(versionText, out version))
+                throw new InvalidDataException("The fallback release notes contain an invalid version.");
 
-                JArray assets = release["assets"] as JArray;
-                JObject package = FindAsset(assets, PackageAssetName);
-                JObject checksum = FindAsset(assets, ChecksumAssetName);
-                if (package == null || checksum == null)
-                    throw new InvalidDataException("The latest release does not contain the required update package and SHA-256 checksum.");
+            string versionNumber = FormatVersion(version);
+            string tag = "v" + versionNumber;
+            string packageUrl = BuildReleaseDownloadUrl(versionNumber, PackageAssetName);
+            string checksumUrl = BuildReleaseDownloadUrl(versionNumber, ChecksumAssetName);
+            if (!IsTrustedDownloadUrl(packageUrl) || !IsTrustedDownloadUrl(checksumUrl))
+                throw new InvalidDataException("The fallback release URLs are outside the approved GitHub domains.");
 
-                string packageUrl = package.Value<string>("browser_download_url");
-                string checksumUrl = checksum.Value<string>("browser_download_url");
-                if (!IsTrustedDownloadUrl(packageUrl) || !IsTrustedDownloadUrl(checksumUrl))
-                    throw new InvalidDataException("The latest release points to a download URL outside the approved GitHub domains.");
+            string releaseUrl = notes.Value<string>("releaseUrl");
+            if (!IsTrustedReleasePageUrl(releaseUrl))
+                releaseUrl = RepositoryUrl + "/releases/tag/" + tag;
 
-                return new UpdateInfo
-                {
-                    Version = version,
-                    TagName = tag,
-                    ReleaseName = release.Value<string>("name") ?? tag,
-                    ReleaseNotes = release.Value<string>("body") ?? String.Empty,
-                    ReleaseUrl = release.Value<string>("html_url") ?? RepositoryUrl + "/releases/latest",
-                    PackageUrl = packageUrl,
-                    ChecksumUrl = checksumUrl,
-                    PackageSize = package.Value<long?>("size") ?? 0
-                };
+            return new UpdateInfo
+            {
+                Version = version,
+                TagName = tag,
+                ReleaseName = "Raw Accel Reimagined " + versionNumber,
+                ReleaseNotes = BuildFallbackReleaseNotes(notes),
+                ReleaseUrl = releaseUrl,
+                PackageUrl = packageUrl,
+                ChecksumUrl = checksumUrl,
+                PackageSize = 0
+            };
+        }
+
+        internal static string BuildReleaseDownloadUrl(string versionNumber, string assetName)
+        {
+            return RepositoryUrl + "/releases/download/v" + versionNumber + "/" + assetName;
+        }
+
+        internal static bool IsRateLimitStatus(HttpStatusCode statusCode)
+        {
+            int code = (int)statusCode;
+            return code == 403 || code == 429;
+        }
+
+        private static string BuildFallbackReleaseNotes(JObject notes)
+        {
+            JObject localized = notes["notes"] as JObject;
+            if (localized == null) return String.Empty;
+            List<string> lines = new List<string>();
+            AppendFallbackNotes(lines, localized["en"] as JArray);
+            JArray portuguese = localized["pt-BR"] as JArray;
+            if (portuguese != null)
+            {
+                if (lines.Count > 0) lines.Add(String.Empty);
+                AppendFallbackNotes(lines, portuguese);
+            }
+            return String.Join("\n", lines.ToArray());
+        }
+
+        private static void AppendFallbackNotes(List<string> lines, JArray entries)
+        {
+            if (entries == null) return;
+            foreach (JToken entry in entries)
+            {
+                if (entry == null) continue;
+                string text = entry.ToString().Trim();
+                if (text.Length > 0) lines.Add("- " + text);
             }
         }
 
@@ -207,13 +337,41 @@ namespace RawAccelModern
             throw new InvalidDataException("The update download exceeded the maximum number of redirects.");
         }
 
+        private static async Task<HttpResponseMessage> SendReleaseNotesWithValidatedRedirectsAsync(string url)
+        {
+            Uri current;
+            if (!TryValidateReleaseNotesUrl(url, out current))
+                throw new InvalidDataException("The fallback release notes URL is not hosted on an approved GitHub domain.");
+
+            for (int redirect = 0; redirect <= MaximumRedirects; redirect++)
+            {
+                HttpResponseMessage response = await Client.GetAsync(current).ConfigureAwait(false);
+                if (!IsRedirectStatus(response.StatusCode)) return response;
+
+                Uri location = response.Headers.Location;
+                response.Dispose();
+                if (location == null)
+                    throw new InvalidDataException("The fallback release notes redirect did not include a destination.");
+                if (!location.IsAbsoluteUri) location = new Uri(current, location);
+                if (!TryValidateReleaseNotesUrl(location.AbsoluteUri, out current))
+                    throw new InvalidDataException("The fallback release notes download was redirected to an unapproved domain.");
+            }
+            throw new InvalidDataException("The fallback release notes download exceeded the maximum number of redirects.");
+        }
+
         internal static bool IsTrustedDownloadUrl(string value)
         {
             Uri uri;
             return TryValidateDownloadUrl(value, out uri);
         }
 
-        private static bool TryValidateDownloadUrl(string value, out Uri uri)
+        internal static bool IsTrustedReleaseNotesUrl(string value)
+        {
+            Uri uri;
+            return TryValidateReleaseNotesUrl(value, out uri);
+        }
+
+        private static bool TryParseHttpsUrl(string value, out Uri uri)
         {
             uri = null;
             if (String.IsNullOrWhiteSpace(value)) return false;
@@ -221,6 +379,15 @@ namespace RawAccelModern
             if (!Uri.TryCreate(value.Trim(), UriKind.Absolute, out parsed)) return false;
             if (!String.Equals(parsed.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
             if (!parsed.IsDefaultPort || !String.IsNullOrEmpty(parsed.UserInfo)) return false;
+            uri = parsed;
+            return true;
+        }
+
+        private static bool TryValidateDownloadUrl(string value, out Uri uri)
+        {
+            uri = null;
+            Uri parsed;
+            if (!TryParseHttpsUrl(value, out parsed)) return false;
 
             if (String.Equals(parsed.Host, "github.com", StringComparison.OrdinalIgnoreCase))
             {
@@ -233,6 +400,25 @@ namespace RawAccelModern
 
             uri = parsed;
             return true;
+        }
+
+        private static bool TryValidateReleaseNotesUrl(string value, out Uri uri)
+        {
+            uri = null;
+            Uri parsed;
+            if (!TryParseHttpsUrl(value, out parsed)) return false;
+            if (!String.Equals(parsed.Host, GitHubRawHost, StringComparison.OrdinalIgnoreCase)) return false;
+            if (!String.Equals(parsed.AbsolutePath, FallbackReleaseNotesPath, StringComparison.OrdinalIgnoreCase)) return false;
+            uri = parsed;
+            return true;
+        }
+
+        private static bool IsTrustedReleasePageUrl(string value)
+        {
+            Uri parsed;
+            if (!TryParseHttpsUrl(value, out parsed)) return false;
+            if (!String.Equals(parsed.Host, "github.com", StringComparison.OrdinalIgnoreCase)) return false;
+            return parsed.AbsolutePath.StartsWith(ReleasePagePathPrefix, StringComparison.OrdinalIgnoreCase);
         }
 
         private static bool IsRedirectStatus(HttpStatusCode statusCode)

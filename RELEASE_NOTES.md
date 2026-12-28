@@ -1,3 +1,19 @@
+# Raw Accel Reimagined 1.8.7
+
+## English
+
+- **Updater Resilience (Anti-Rate-Limit Fallback):** Added an automatic fallback to `release-notes.json` via `raw.githubusercontent.com` when the GitHub API returns HTTP `403` or `429` (rate limit exceeded), preventing update failures on shared IPs (CGNAT) or frequent checks. All generated download URLs remain strictly validated against the HTTPS allowlist.
+- **ETag Caching:** Added in-memory `ETag` / `If-None-Match` caching for GitHub API release checks so `304 Not Modified` responses reuse the cached metadata without consuming API rate-limit quota.
+- **Automated Tests:** Expanded the unit test suite from 42 to 47 tests covering the fallback `release-notes.json` parser, URL normalization/allowlist validation, and rate-limit status detection.
+
+## Português
+
+- **Resiliência do atualizador (fallback contra limite da API):** Adicionado fallback automático para o `release-notes.json` via `raw.githubusercontent.com` quando a API do GitHub retorna HTTP `403` ou `429` (limite de requisições excedido), evitando falhas de atualização em IPs compartilhados (CGNAT) ou checagens frequentes. Todas as URLs de download geradas continuam estritamente validadas pela allowlist HTTPS.
+- **Cache de ETag:** Adicionado cache em memória com `ETag` / `If-None-Match` nas checagens da API do GitHub para que respostas `304 Not Modified` reutilizem os metadados em cache sem consumir a cota de requisições.
+- **Testes automatizados:** Suíte de testes unitários expandida de 42 para 47 testes cobrindo o parser de fallback do `release-notes.json`, normalização/validação das URLs pela allowlist e detecção de status de rate limit.
+
+---
+
 # Raw Accel Reimagined 1.8.6
 
 ## English

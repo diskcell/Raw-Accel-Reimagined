@@ -1,20 +1,16 @@
 {
-  "version": "1.8.6",
-  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.6",
+  "version": "1.8.7",
+  "releaseUrl": "https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.7",
   "notes": {
     "en": [
-      "Reliability & Crash Protection: Applying settings now strictly checks the `writer.exe` exit code and terminates hung processes on timeout instead of showing a false active status. Added single-instance protection, global exception handlers, and automatic crash logging under `%LOCALAPPDATA%\\RawAccelReimagined\\Logs\\crash.log` (with 1 MB rotation).",
-      "Safe Persistence & Backup Recovery: `settings.json` and `.reimagined.config` now use atomic writes (`.tmp` + replace) to prevent file corruption. If `settings.json` becomes unreadable, the app automatically restores the newest valid backup from `backups/modern-ui/`. Backups are now rotated automatically to keep the 20 most recent files.",
-      "Performance & Responsiveness: Reused a pre-allocated buffer for high-polling-rate Raw Input packets (up to 8 kHz) to reduce GC pressure. Driver writes via `writer.exe` now run asynchronously so the UI never freezes during apply operations, with re-entrancy guards.",
-      "Updater Security: Added a strict HTTPS allowlist for GitHub release download URLs and redirects, enforced download and archive extraction limits against oversized/malicious ZIP packages, and retained the latest pre-update backup under `%LOCALAPPDATA%\\RawAccelReimagined\\Backup` for manual rollback.",
-      "Internal Cleanup & Quality: Removed unused legacy XML themes and redundant root duplicates, normalized line endings with `.gitattributes`, extracted `SettingsStore` and `CurveMath` modules, and added 42 automated unit tests with a GitHub Actions CI workflow (`build.yml`). Driver binaries remain on Raw Accel 1.7.0 for stability."
+      "Updater Resilience (Anti-Rate-Limit Fallback): Added an automatic fallback to `release-notes.json` via `raw.githubusercontent.com` when the GitHub API returns HTTP `403` or `429` (rate limit exceeded), preventing update failures on shared IPs (CGNAT) or frequent checks. All generated download URLs remain strictly validated against the HTTPS allowlist.",
+      "ETag Caching: Added in-memory `ETag` / `If-None-Match` caching for GitHub API release checks so `304 Not Modified` responses reuse the cached metadata without consuming API rate-limit quota.",
+      "Automated Tests: Expanded the unit test suite from 42 to 47 tests covering the fallback `release-notes.json` parser, URL normalization/allowlist validation, and rate-limit status detection."
     ],
     "pt-BR": [
-      "Confiabilidade e proteção contra falhas: A aplicação de configurações agora verifica corretamente o código de saída do `writer.exe` e encerra processos travados em caso de timeout, evitando falso status ativo. Adicionada proteção de instância única, tratamento global de exceções e log automático de falhas em `%LOCALAPPDATA%\\RawAccelReimagined\\Logs\\crash.log` (com rotação em 1 MB).",
-      "Persistência segura e recuperação de backup: `settings.json` e `.reimagined.config` agora usam escrita atômica (`.tmp` + substituição) para evitar corrupção. Se o `settings.json` ficar ilegível, o app restaura automaticamente o backup válido mais recente de `backups/modern-ui/`. Os backups agora têm rotação automática mantendo os 20 arquivos mais recentes.",
-      "Desempenho e responsividade: Reutilização de buffer pré-alocado para pacotes de Raw Input em taxas altas (até 8 kHz), reduzindo a pressão no GC. A comunicação com o `writer.exe` agora roda de forma assíncrona para não congelar a interface durante a aplicação, com proteção contra operações concorrentes.",
-      "Segurança do atualizador: Adicionada allowlist HTTPS estrita para URLs e redirecionamentos de releases do GitHub, limites de tamanho no download e na extração de ZIPs contra pacotes maliciosos/corrompidos, e retenção do último backup pré-atualização em `%LOCALAPPDATA%\\RawAccelReimagined\\Backup` para rollback manual.",
-      "Limpeza interna e qualidade: Removidos temas XML legados sem uso e duplicatas redundantes na raiz, fins de linha normalizados via `.gitattributes`, módulos `SettingsStore` e `CurveMath` extraídos e 42 testes unitários automatizados adicionados com workflow de CI (`build.yml`). Os binários do driver permanecem na versão Raw Accel 1.7.0 por estabilidade."
+      "Resiliência do atualizador (fallback contra limite da API): Adicionado fallback automático para o `release-notes.json` via `raw.githubusercontent.com` quando a API do GitHub retorna HTTP `403` ou `429` (limite de requisições excedido), evitando falhas de atualização em IPs compartilhados (CGNAT) ou checagens frequentes. Todas as URLs de download geradas continuam estritamente validadas pela allowlist HTTPS.",
+      "Cache de ETag: Adicionado cache em memória com `ETag` / `If-None-Match` nas checagens da API do GitHub para que respostas `304 Not Modified` reutilizem os metadados em cache sem consumir a cota de requisições.",
+      "Testes automatizados: Suíte de testes unitários expandida de 42 para 47 testes cobrindo o parser de fallback do `release-notes.json`, normalização/validação das URLs pela allowlist e detecção de status de rate limit."
     ]
   }
 }

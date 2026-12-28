@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Reflection;
+using Newtonsoft.Json;
 using RawAccelModern;
 
 namespace RawAccelReimagined.Tests
@@ -124,6 +125,82 @@ namespace RawAccelReimagined.Tests
                 int[] others = { 200, 204, 300, 304, 400, 404, 500 };
                 foreach (int code in redirects) Check.True((bool)InvokePrivate("IsRedirectStatus", (HttpStatusCode)code)[0], "redirect " + code);
                 foreach (int code in others) Check.False((bool)InvokePrivate("IsRedirectStatus", (HttpStatusCode)code)[0], "not a redirect " + code);
+            });
+
+            Test.Run("ParseFallbackReleaseNotes builds UpdateInfo and allowlisted download URLs from release-notes.json", delegate
+            {
+                string json = "{\"version\":\"1.8.6\",\"releaseUrl\":\"https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.6\",\"notes\":{\"en\":[\"First change.\",\"Second change.\"],\"pt-BR\":[\"Primeira mudanca.\",\"Segunda mudanca.\"]}}";
+                UpdateInfo info = UpdateService.ParseFallbackReleaseNotes(json);
+                Check.Equal("1.8.6.0", info.Version.ToString(), "version");
+                Check.Equal("v1.8.6", info.TagName, "tag");
+                Check.Equal("Raw Accel Reimagined 1.8.6", info.ReleaseName, "release name");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v1.8.6/Raw-Accel-Reimagined-Windows-x64.zip", info.PackageUrl, "package url");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v1.8.6/Raw-Accel-Reimagined-Windows-x64.zip.sha256", info.ChecksumUrl, "checksum url");
+                Check.True(UpdateService.IsTrustedDownloadUrl(info.PackageUrl), "package url passes the download allowlist");
+                Check.True(UpdateService.IsTrustedDownloadUrl(info.ChecksumUrl), "checksum url passes the download allowlist");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.8.6", info.ReleaseUrl, "release url from json");
+                Check.Equal(0L, info.PackageSize, "package size unknown");
+                Check.Equal("- First change.\n- Second change.\n\n- Primeira mudanca.\n- Segunda mudanca.", info.ReleaseNotes, "release notes");
+            });
+
+            Test.Run("ParseFallbackReleaseNotes normalizes the version and replaces an untrusted release URL", delegate
+            {
+                string json = "{\"version\":\"v2.1.0\",\"releaseUrl\":\"https://evil.example/releases/tag/v2.1.0\",\"notes\":{\"en\":[\"Only English.\"]}}";
+                UpdateInfo info = UpdateService.ParseFallbackReleaseNotes(json);
+                Check.Equal("2.1.0.0", info.Version.ToString(), "version");
+                Check.Equal("v2.1.0", info.TagName, "tag");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v2.1.0/Raw-Accel-Reimagined-Windows-x64.zip", info.PackageUrl, "package url");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v2.1.0/Raw-Accel-Reimagined-Windows-x64.zip.sha256", info.ChecksumUrl, "checksum url");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v2.1.0", info.ReleaseUrl, "untrusted releaseUrl replaced by the default release page");
+                Check.Equal("- Only English.", info.ReleaseNotes, "english-only notes without a trailing blank line");
+
+                UpdateInfo minimal = UpdateService.ParseFallbackReleaseNotes("{\"version\":\"1.9.0\"}");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v1.9.0/Raw-Accel-Reimagined-Windows-x64.zip", minimal.PackageUrl, "package url without notes");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/tag/v1.9.0", minimal.ReleaseUrl, "default release url when releaseUrl is missing");
+                Check.Equal("", minimal.ReleaseNotes, "empty notes when notes is missing");
+                Check.Equal("v1.9.0", minimal.TagName, "tag without notes");
+            });
+
+            Test.Run("ParseFallbackReleaseNotes rejects missing or invalid versions and malformed content", delegate
+            {
+                Check.Throws<InvalidDataException>(delegate { UpdateService.ParseFallbackReleaseNotes(null); }, "null");
+                Check.Throws<InvalidDataException>(delegate { UpdateService.ParseFallbackReleaseNotes(""); }, "empty");
+                Check.Throws<InvalidDataException>(delegate { UpdateService.ParseFallbackReleaseNotes("{}"); }, "missing version");
+                Check.Throws<InvalidDataException>(delegate { UpdateService.ParseFallbackReleaseNotes("{\"version\":\"latest\"}"); }, "invalid version");
+                Check.Throws<JsonReaderException>(delegate { UpdateService.ParseFallbackReleaseNotes("{ broken"); }, "malformed JSON");
+            });
+
+            Test.Run("Fallback release-notes URL is fixed to this repository and allowlisted", delegate
+            {
+                Check.Equal("https://raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/main/release-notes.json", UpdateService.FallbackReleaseNotesUrl, "fallback url");
+                Check.True(UpdateService.IsTrustedReleaseNotesUrl(UpdateService.FallbackReleaseNotesUrl), "fallback url trusted");
+                Check.True(UpdateService.IsTrustedReleaseNotesUrl("https://RAW.GITHUBUSERCONTENT.COM/diskcell/raw-accel-reimagined/main/release-notes.json"), "host and path are case-insensitive");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("http://raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/main/release-notes.json"), "http");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://raw.githubusercontent.com/other/repo/main/release-notes.json"), "other repository");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/main/other.json"), "other file");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/dev/release-notes.json"), "other branch");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://raw.githubusercontent.com.evil.example/diskcell/Raw-Accel-Reimagined/main/release-notes.json"), "lookalike host");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://evil.example/raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/main/release-notes.json"), "path lookalike");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://raw.githubusercontent.com:8443/diskcell/Raw-Accel-Reimagined/main/release-notes.json"), "custom port");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl("https://user@raw.githubusercontent.com/diskcell/Raw-Accel-Reimagined/main/release-notes.json"), "userinfo");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl(null), "null");
+                Check.False(UpdateService.IsTrustedReleaseNotesUrl(""), "empty");
+            });
+
+            Test.Run("BuildReleaseDownloadUrl and IsRateLimitStatus cover the fallback contract", delegate
+            {
+                string packageUrl = UpdateService.BuildReleaseDownloadUrl("1.8.6", UpdateService.PackageAssetName);
+                string checksumUrl = UpdateService.BuildReleaseDownloadUrl("1.8.6", UpdateService.ChecksumAssetName);
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v1.8.6/Raw-Accel-Reimagined-Windows-x64.zip", packageUrl, "package url");
+                Check.Equal("https://github.com/diskcell/Raw-Accel-Reimagined/releases/download/v1.8.6/Raw-Accel-Reimagined-Windows-x64.zip.sha256", checksumUrl, "checksum url");
+                Check.True(UpdateService.IsTrustedDownloadUrl(packageUrl), "generated package url is allowlisted");
+                Check.True(UpdateService.IsTrustedDownloadUrl(checksumUrl), "generated checksum url is allowlisted");
+                Check.True(UpdateService.IsRateLimitStatus(HttpStatusCode.Forbidden), "403 triggers the fallback");
+                Check.True(UpdateService.IsRateLimitStatus((HttpStatusCode)429), "429 triggers the fallback");
+                Check.False(UpdateService.IsRateLimitStatus(HttpStatusCode.NotFound), "404 does not trigger the fallback");
+                Check.False(UpdateService.IsRateLimitStatus(HttpStatusCode.Unauthorized), "401 does not trigger the fallback");
+                Check.False(UpdateService.IsRateLimitStatus(HttpStatusCode.InternalServerError), "500 does not trigger the fallback");
+                Check.False(UpdateService.IsRateLimitStatus(HttpStatusCode.NotModified), "304 is not a rate limit status");
             });
 
             Test.Run("FormatVersion formats major.minor.build", delegate
